@@ -60,6 +60,14 @@ if let status = AIProviderProfileCLI.handleIfRequested(
     exit(Int32(status))
 }
 
+// The optional service account window runs as its own process, before any
+// input-method or librime startup, so it never becomes a second input method.
+if let status = ServiceAccountCommand.handleIfRequested(
+    arguments: CommandLine.arguments
+) {
+    exit(status)
+}
+
 // Installer reconciliation deliberately runs each TIS mutation/verification
 // in a fresh process. Handle those private phases before any smoke, AppKit,
 // IMK, or librime bootstrap.
@@ -939,6 +947,12 @@ if CommandLine.arguments.contains("scholay-plugin-smoke") {
 }
 if CommandLine.arguments.contains("scholay-academic-smoke") {
     exit(runScholayAcademicSmokeTest() ? 0 : 1)
+}
+if CommandLine.arguments.contains("built-in-ai-e2e") {
+    exit(runBuiltInAIEndToEnd() ? 0 : 1)
+}
+if CommandLine.arguments.contains("built-in-ai-smoke") {
+    exit(runBuiltInAIProviderSmokeTest() ? 0 : 1)
 }
 if CommandLine.arguments.contains("provider-profiles-smoke") {
     exit(runAIProviderProfilesSmokeTest() ? 0 : 1)

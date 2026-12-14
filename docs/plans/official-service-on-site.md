@@ -1,0 +1,71 @@
+# 官方服务：接入 xsime.com（账号与犀术AI）
+
+状态：客户端已实现（macOS、iOS），入口仍只在调试构建或手动打开 `ServiceAccountsEnabled` 时显示。2026-12-15 写成。
+服务端这一侧（给 xsime.com 开通账号和 AI、登记本客户端）尚未上线，上线前登录会被拒绝。
+
+背景见[官方服务提案](official-service-accounts-sync-ai.md)文首的更新：官方账号和内置 AI 不再由 `xsime-server` 提供，
+改由 xsime.com 站点提供。站点把 `/api/account/*` 和 `/api/ai/*` 转给它背后的 RSSD Center；客户端只和 xsime.com 说话，
+手里只有自己用户的令牌。接口约定以 rssd-center 仓库的 `rssd/SITE-SERVICES.md`（"Clients"一节）为准。
+
+## 登录
+
+1. 客户端生成 PKCE 的 `codeVerifier` 和 `state`，用系统的登录窗口（`ASWebAuthenticationSession`）打开
+   `https://xsime.com/account/authorize/`，带 `client_id=xsime`、`redirect_uri=xsime://sign-in`、`code_challenge`、
+   `code_challenge_method=S256`、`state`。
+2. 用户在这个网页上登录或注册（邮箱加密码），确认"犀术输入法请求登录"。密码只在网页里输入，客户端看不到。
+3. 网页跳回 `xsime://sign-in?code=…&state=…`。客户端核对 `state`，再到 `POST /api/account/token` 用授权码和
+   `codeVerifier` 换令牌。用户在网页上点取消时带回 `error=access_denied`，客户端按"已取消"处理，不报错。
+4. 令牌存在钥匙串（iOS 是 App 与键盘共用的钥匙串组），不同步、不导出。
+
+和原提案的差别：没有邮箱验证码，没有设备密钥签名登录，没有设备列表。站点目前不发邮件，忘记密码要找站长拿重置码；
+改密码在网页上做（设置页里有"在浏览器里管理账号"）。
+
+## 令牌
+
+- 访问令牌 1 小时，刷新令牌从最后一次使用起 90 天。刷新会同时换掉两个令牌，旧的一对立刻作废。
+- 用过的刷新令牌再出现，服务端就结束这次登录。所以 App 和键盘扩展通过共享的锁文件串行刷新，后到的一方直接采用
+  已经换好的令牌（`ServiceAccount.refreshed`）。
+- 服务端明确表示登录已结束（`account_grant_invalid`、`account_client_unknown`、401）时，本机清掉会话，界面回到未登录。
+  网络不通、限流（429）和服务端故障（5xx）不清会话。
+
+## 犀术AI
+
+- 登录后，客户端带令牌读 `GET /api/ai/session`，得到可用模型、默认模型和今天的次数（`limit`、`remaining`）。
+  站点没开 AI（403）就没有这个 Provider。
+- Provider 的基地址是 `https://xsime.com/api/ai/v1`，请求发到 `…/chat/completions`，鉴权用访问令牌，没有 API key。
+  请求体和流式应答是 OpenAI 兼容的，客户端原有的请求路径不用改。
+- 额度是"每天多少次"，不是原提案的"每月多少 token"。用完时返回 429，客户端提示改天再试或改用自己的 Provider。
+- 隐私边界不变：内置 AI 不是端到端加密的，用户主动提交的文本会经站点和 RSSD Center 转给模型提供方；不记录正文。
+
+## 代码
+
+| 文件 | 内容 |
+| --- | --- |
+| `Shared/Sources/RimesCore/ServiceClient.swift` | 站点接口的无状态客户端：登录地址和 PKCE、回跳地址的核对、换令牌、刷新、吊销、AI 会话 |
+| `Shared/Sources/RimesCore/ServiceAccount.swift` | 本机会话：钥匙串存取、跨进程串行刷新、带令牌的调用 |
+| `Shared/Sources/RimesCore/ServiceAccountModel.swift` | 设置页的状态，三个平台共用 |
+| `Shared/Sources/RimesCore/ServiceSignInBrowser.swift` | 系统登录窗口的封装 |
+| `Shared/Sources/RimesCore/ServiceAI.swift` | 内置 AI 在 Provider 列表里的条目 |
+| `Sources/RimeBuffer/ServiceAccountWindow.swift`、`platforms/ios/App/ServiceAccountView.swift` | 两个平台的设置页 |
+
+## 测试
+
+- `swift test --package-path Shared`：用一个按约定应答的替身站点测登录、换码、刷新、重放、跨进程刷新和界面状态。
+- 对着 rssd 的本地假服务跑全流程（需要 rssd 仓库）：
+
+  ```bash
+  node scripts/rssd-site-services-mock.mjs --port 8794 --client xsime=xsime://sign-in --account-pages
+  XSIME_SITE_MOCK=http://127.0.0.1:8794 swift test --package-path Shared --filter testWholeSignInAgainstASiteStandIn
+  XSIME_E2E_URL=http://127.0.0.1:8794 "$(swift build --show-bin-path)/RimeBuffer" built-in-ai-e2e
+  ```
+
+- 手工试界面时，把服务地址指到假服务：macOS 用 `RimeBuffer service-account -ServiceAccountAddress http://127.0.0.1:8794`；
+  iOS 在模拟器里给 App 写同名的默认值。正常使用不设这个值，地址固定是 `https://xsime.com`。
+
+## 上线前还差
+
+- xsime.com 开通账号和 AI，登记客户端 `xsime`（回调 `xsime://sign-in`），站点放行账号页并转发接口，
+  包括 `/api/ai/v1/chat/completions`。
+- **App 内注销账号。** App Store 要求能在 App 内发起注销。站点现在没有用户自助注销，这一项补上之前 iOS 版不能对外开放账号入口。
+- 隐私政策和商店隐私标签按新的数据流更新：邮箱、设备名称、主动提交给 AI 的文本发往 xsime.com。
+- Android、Windows、Linux 三端未接。
