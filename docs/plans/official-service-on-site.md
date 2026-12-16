@@ -76,11 +76,15 @@ App 内可以注销（App Store 要求）。已登录时设置页最下面有"�
 - 手工试界面时，把服务地址指到假服务：macOS 用 `RimeBuffer service-account -ServiceAccountAddress http://127.0.0.1:8794`；
   iOS 在模拟器里给 App 写同名的默认值。正常使用不设这个值，地址固定是 `https://xsime.com`。
 
+## 站点一侧（已就绪）
+
+- 2026-12-16：xsime.com 开通账号和 AI（与 xsiching.com 共用账号池），登记了客户端 `xsime`（回调 `xsime://sign-in`），
+  站点放行账号页并转发接口，包括 `/api/ai/v1/chat/completions`。
+- 2026-12-16：Center 换上带注销的版本，站点放行 `POST /api/account/delete`（`Authorization` 原样带上）；
+  xsime.com 的网页账号页也能注销。
+
 ## 上线前还差
 
-- xsime.com 开通账号和 AI，登记客户端 `xsime`（回调 `xsime://sign-in`），站点放行账号页并转发接口，
-  包括 `/api/ai/v1/chat/completions`。
-- 站点放行 `POST /api/account/delete`（nginx 转给 Center，`Authorization` 原样带上），Center 换上带注销的版本。
-  客户端这一侧已经做好，见[注销账号](#注销账号)。
+- 用真实账号在两个平台上走一遍：登录、犀术AI、注销。目前只对着假服务验证过。
 - 隐私政策和商店隐私标签按新的数据流更新：邮箱、设备名称、主动提交给 AI 的文本发往 xsime.com。
 - Android、Windows、Linux 三端未接。
