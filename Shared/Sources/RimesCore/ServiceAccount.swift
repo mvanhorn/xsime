@@ -234,6 +234,16 @@ public actor ServiceAccount {
         }
     }
 
+    // MARK: Deleting the account
+
+    /// Deletes the account at the service, then forgets the session here. A wrong password
+    /// (`account_wrong_password`) or a failure to reach the service leaves everything as it was.
+    /// Data on this device is not touched.
+    public func deleteAccount(password: String) async throws {
+        try await authorized { client, token in try await client.deleteAccount(token: token, password: password) }
+        try? save(nil)
+    }
+
     // MARK: Sign-out
 
     /// Signs this device out. The local session is cleared even if the service is unreachable.

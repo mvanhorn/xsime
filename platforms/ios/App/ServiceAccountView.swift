@@ -17,6 +17,7 @@ struct ServiceAccountView: View {
     @EnvironmentObject private var settings: SettingsModel
     @Environment(\.openURL) private var openURL
     @State private var confirmingSignOut = false
+    @State private var deleting = false
     @State private var browser = ServiceSignInBrowser {
         UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first ?? ASPresentationAnchor()
     }
@@ -60,6 +61,7 @@ struct ServiceAccountView: View {
         .task { await model.load() }
         .onChange(of: model.aiChecked) { _, _ in syncBuiltInAI() }
         .onChange(of: model.ai) { _, _ in syncBuiltInAI() }
+        .sheet(isPresented: $deleting) { ServiceAccountDeleteView(model: model, host: host, isPresented: $deleting) }
         .alert(L("退出登录？", "Sign out?"), isPresented: $confirmingSignOut) {
             Button(L("退出登录", "Sign out"), role: .destructive) { Task { await model.signOut() } }
             Button(L("取消", "Cancel"), role: .cancel) { }
@@ -69,6 +71,13 @@ struct ServiceAccountView: View {
     }
 
     @ViewBuilder private var signedOut: some View {
+        if model.accountDeleted {
+            Section {
+                Text(L("账号已注销。本机数据没有变化。", "The account was deleted. Data on this device is unchanged."))
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("service.deleted")
+            }
+        }
         Section {
             Button(model.phase == .signingIn ? L("正在等待登录…", "Waiting for sign-in…") : L("登录或注册…", "Sign in or register…")) {
                 Task { await model.signIn { page, scheme in try await browser.open(page, scheme: scheme) } }
@@ -120,6 +129,69 @@ struct ServiceAccountView: View {
         Section {
             Button(L("退出登录", "Sign out"), role: .destructive) { confirmingSignOut = true }
                 .accessibilityIdentifier("service.signOut")
+        }
+        Section {
+            Button(L("注销账号…", "Delete account…"), role: .destructive) { deleting = true }
+                .accessibilityIdentifier("service.delete")
+        } footer: {
+            Text(L("永久删除这个账号。", "Deletes this account for good."))
+        }
+    }
+}
+
+/// Asks for the password once more, after saying what deleting the account does.
+private struct ServiceAccountDeleteView: View {
+    @ObservedObject var model: ServiceAccountModel
+    let host: String
+    @Binding var isPresented: Bool
+    @State private var password = ""
+
+    private var zh: Bool { Locale.preferredLanguages.first?.hasPrefix("zh") == true }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(ServiceText.deleteConsequences(email: model.credentials?.email ?? "", host: host, chinese: zh))
+                }
+                Section {
+                    SecureField(L("密码", "Password"), text: $password)
+                        .textContentType(.password)
+                        .submitLabel(.done)
+                        .onSubmit(confirm)
+                        .accessibilityIdentifier("service.delete.password")
+                } footer: {
+                    if let error = model.error {
+                        Text(ServiceText.message(for: error, chinese: zh)).foregroundStyle(.red)
+                            .accessibilityIdentifier("service.delete.error")
+                    }
+                }
+                Section {
+                    Button(L("永久注销", "Delete for good"), role: .destructive, action: confirm)
+                        .disabled(password.isEmpty || model.busy)
+                        .accessibilityIdentifier("service.delete.confirm")
+                }
+            }
+            .navigationTitle(L("注销账号", "Delete account"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("取消", "Cancel")) { isPresented = false }
+                }
+            }
+            .disabled(model.busy)
+        }
+        .interactiveDismissDisabled(model.busy)
+        .onAppear { model.clearError() }
+        .onDisappear { password = "" }
+    }
+
+    private func confirm() {
+        guard !password.isEmpty else { return }
+        let typed = password
+        Task {
+            if await model.deleteAccount(password: typed) { isPresented = false }
+            password = ""
         }
     }
 }

@@ -220,6 +220,14 @@ public struct ServiceClient: Sendable {
         _ = try await request("POST", "api/account/token/revoke", body: ["refreshToken": refreshToken])
     }
 
+    /// Deletes the signed-in account at once and for good, after the user typed its password
+    /// again. The account belongs to the site's account pool, so every site and app sharing it
+    /// loses it and every sign-in with it ends, this device's tokens included.
+    public func deleteAccount(token: String, password: String) async throws {
+        let json = try await request("POST", "api/account/delete", token: token, body: ["password": password])
+        guard json["deleted"] as? Bool == true else { throw ServiceError.badResponse }
+    }
+
     // MARK: AI
 
     /// Today's allowance and the models on offer for the signed-in account.
