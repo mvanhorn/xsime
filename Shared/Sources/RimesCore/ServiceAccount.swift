@@ -1,0 +1,246 @@
+import Foundation
+import Security
+
+/// Where device keys and session tokens are kept. Nothing stored here is synced or exported.
+public protocol ServiceSecretStore: Sendable {
+    func read(_ key: String) throws -> Data?
+    func write(_ data: Data, key: String) throws
+    func delete(_ key: String) throws
+}
+
+/// Keychain-backed store. Items stay on this device and are readable only while it is unlocked.
+public struct KeychainServiceSecretStore: ServiceSecretStore {
+    let service: String
+    let accessGroup: String?
+
+    /// `accessGroup` shares the items between an app and its extensions (iOS).
+    public init(service: String = "org.scholay.rimes.service", accessGroup: String? = nil) {
+        self.service = service
+        self.accessGroup = accessGroup
+    }
+
+    private func query(_ key: String) -> [String: Any] {
+        var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: service, kSecAttrAccount as String: key]
+        if let accessGroup { q[kSecAttrAccessGroup as String] = accessGroup }
+        return q
+    }
+
+    private func check(_ status: OSStatus) throws {
+        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+    }
+
+    public func read(_ key: String) throws -> Data? {
+        var q = query(key)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecItemNotFound { return nil }
+        try check(status)
+        return out as? Data
+    }
+
+    public func write(_ data: Data, key: String) throws {
+        let status = SecItemUpdate(query(key) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            var q = query(key)
+            q[kSecValueData as String] = data
+            q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            try check(SecItemAdd(q as CFDictionary, nil))
+        } else {
+            try check(status)
+        }
+    }
+
+    public func delete(_ key: String) throws {
+        let status = SecItemDelete(query(key) as CFDictionary)
+        if status != errSecItemNotFound { try check(status) }
+    }
+}
+
+/// A signed-in session as persisted on the device.
+public struct ServiceCredentials: Codable, Equatable, Sendable {
+    public var address: String
+    public var email: String
+    public var accessToken: String
+    public var accessExpiresAt: Date
+    public var refreshToken: String
+}
+
+/// What the signed-in service's AI offers the account now.
+public struct ServiceAIStatus: Equatable, Sendable {
+    /// Nil when the service has no AI for this account.
+    public var offer: ServiceAIOffer?
+    public var allowance: ServiceAIAllowance?
+}
+
+/// Owns this device's session with one service: sign-in, token refresh and sign-out.
+/// Accounts are optional; nothing here runs unless the user signs in.
+public actor ServiceAccount {
+    static let credentialsKey = "site-credentials"
+    /// Refresh this long before the access token expires.
+    static let refreshMargin: TimeInterval = 60
+
+    private let store: ServiceSecretStore
+    private let transport: ServiceTransport
+    private let now: @Sendable () -> Date
+    private var cached: ServiceCredentials?
+    private var refreshing: Task<ServiceCredentials, Error>?
+    private let refreshLock: URL?
+
+    /// `refreshLock` is a file both the app and the keyboard extension can open. Holding a lock
+    /// on it while refreshing keeps the two from presenting the same refresh token at once,
+    /// which the service treats as theft and answers by ending the session.
+    public init(store: ServiceSecretStore,
+                transport: ServiceTransport = URLSessionServiceTransport(),
+                refreshLock: URL? = nil,
+                now: @escaping @Sendable () -> Date = Date.init) {
+        self.refreshLock = refreshLock
+        self.store = store
+        self.transport = transport
+        self.now = now
+    }
+
+    // MARK: Session state
+
+    /// The stored session, or nil when signed out. Always re-read: another process sharing the
+    /// store (the keyboard extension, or the app) may have refreshed or signed out.
+    public func credentials() -> ServiceCredentials? {
+        guard let data = try? store.read(Self.credentialsKey) else {
+            cached = nil
+            return nil
+        }
+        cached = try? JSONDecoder().decode(ServiceCredentials.self, from: data)
+        return cached
+    }
+
+    private func save(_ credentials: ServiceCredentials?) throws {
+        if let credentials {
+            try store.write(try JSONEncoder().encode(credentials), key: Self.credentialsKey)
+        } else {
+            try store.delete(Self.credentialsKey)
+        }
+        cached = credentials
+    }
+
+    private func credentials(_ tokens: ServiceTokens, address: String) -> ServiceCredentials {
+        ServiceCredentials(address: address, email: tokens.email, accessToken: tokens.accessToken,
+                           accessExpiresAt: now().addingTimeInterval(TimeInterval(tokens.expiresIn)),
+                           refreshToken: tokens.refreshToken)
+    }
+
+    // MARK: Sign-in
+
+    /// Starts a sign-in: the caller opens `url` in the system browser and brings back the
+    /// address the page answers with. Nothing is sent or stored yet.
+    public func beginSignIn(address: String) throws -> ServiceSignInRequest {
+        try ServiceClient(address: address, transport: transport).signInRequest()
+    }
+
+    /// Finishes a sign-in with the address the browser came back with, and stores the session.
+    @discardableResult
+    public func completeSignIn(_ request: ServiceSignInRequest, callback: URL, deviceName: String?) async throws -> ServiceCredentials {
+        let code = try ServiceClient.code(from: callback, for: request)
+        let client = try ServiceClient(address: request.address, transport: transport)
+        let next = credentials(try await client.exchange(code: code, for: request, deviceName: deviceName), address: client.origin)
+        try save(next)
+        return next
+    }
+
+    // MARK: Authorized calls
+
+    private func refreshed(from stale: ServiceCredentials) async throws -> ServiceCredentials {
+        if let refreshing { return try await refreshing.value }
+        let task = Task { () throws -> ServiceCredentials in
+            let lock = await Self.acquire(self.refreshLock)
+            defer { if let lock { flock(lock, LOCK_UN); close(lock) } }
+            // Another process may already have rotated the tokens. Reusing a rotated refresh
+            // token ends the session on the server, so adopt the stored ones instead.
+            guard let stored = self.credentials() else { throw ServiceError.signedOut }
+            if stored.refreshToken != stale.refreshToken { return stored }
+            let client = try ServiceClient(address: stale.address, transport: self.transport)
+            do {
+                let next = self.credentials(try await client.refresh(refreshToken: stale.refreshToken), address: stale.address)
+                try self.save(next)
+                return next
+            } catch let error as ServiceError where error.endsSession {
+                // The service has ended this sign-in. A failure of any other kind (no network,
+                // too many requests, a fault at the service) leaves the session in place.
+                try? self.save(nil)
+                throw ServiceError(status: 401, code: error.code, message: error.message)
+            }
+        }
+        refreshing = task
+        defer { refreshing = nil }
+        return try await task.value
+    }
+
+    /// Waits for the cross-process refresh lock. Best effort: when the file cannot be opened
+    /// (a keyboard without Full Access) or the wait runs out, the refresh goes ahead unlocked.
+    private static func acquire(_ url: URL?) async -> Int32? {
+        guard let url else { return nil }
+        let fd = open(url.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return nil }
+        for _ in 0..<100 {
+            if flock(fd, LOCK_EX | LOCK_NB) == 0 { return fd }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        close(fd)
+        return nil
+    }
+
+    /// A valid access token for a request made outside `ServiceClient`, refreshed first when
+    /// it is about to expire.
+    public func accessToken() async throws -> (token: String, expiresAt: Date) {
+        guard var current = credentials() else { throw ServiceError.signedOut }
+        if current.accessExpiresAt.timeIntervalSince(now()) < Self.refreshMargin {
+            current = try await refreshed(from: current)
+        }
+        return (current.accessToken, current.accessExpiresAt)
+    }
+
+    /// Runs `operation` with a valid access token, refreshing it first when it is about to
+    /// expire and once more if the service rejects it. Throws a 401 `ServiceError` when the
+    /// session is gone; the stored session is cleared in that case.
+    public func authorized<T: Sendable>(_ operation: @Sendable (ServiceClient, String) async throws -> T) async throws -> T {
+        guard var current = credentials() else { throw ServiceError.signedOut }
+        if current.accessExpiresAt.timeIntervalSince(now()) < Self.refreshMargin {
+            current = try await refreshed(from: current)
+        }
+        let client = try ServiceClient(address: current.address, transport: transport)
+        do {
+            return try await operation(client, current.accessToken)
+        } catch let error as ServiceError where error.isUnauthorized {
+            current = try await refreshed(from: current)
+            return try await operation(client, current.accessToken)
+        }
+    }
+
+    /// The built-in AI the signed-in service offers this account, and today's allowance.
+    /// A service whose AI is switched off answers 403: that is "no AI", not a failure.
+    public func aiStatus() async throws -> ServiceAIStatus {
+        do {
+            return try await authorized { client, token in
+                let session = try await client.aiSession(token: token)
+                guard session.signedIn, !session.models.isEmpty else { return ServiceAIStatus(offer: nil, allowance: nil) }
+                // The default model leads, so a first use picks it.
+                let models = session.defaultModel.map { first in [first] + session.models.filter { $0 != first } } ?? session.models
+                return ServiceAIStatus(offer: ServiceAIOffer(baseURL: client.aiBaseURL, models: models),
+                                       allowance: ServiceAIAllowance(limit: session.limit, remaining: session.remaining))
+            }
+        } catch let error as ServiceError where error.status == 403 || error.status == 404 {
+            return ServiceAIStatus(offer: nil, allowance: nil)
+        }
+    }
+
+    // MARK: Sign-out
+
+    /// Signs this device out. The local session is cleared even if the service is unreachable.
+    public func signOut() async {
+        if let current = credentials(), let client = try? ServiceClient(address: current.address, transport: transport) {
+            try? await client.revoke(refreshToken: current.refreshToken)
+        }
+        try? save(nil)
+    }
+}

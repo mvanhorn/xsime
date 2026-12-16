@@ -2,6 +2,11 @@
 
 状态：草案第 3 版，待维护者评审；决策 1–4、9 已定，5–8 待定。2026-12-08 基于 `c4cc178c` 的源码和文档阅读写成，尚无任何实现或验证；文中的周数均为经验估计。
 
+> **2026-12-15 更新：官方账号和犀术AI 改由 xsime.com 站点提供。** 维护者决定官方服务不再运行本文的 `xsime-server`：
+> 账号、会话和内置 AI 由 xsime.com 背后的 RSSD Center 提供，与犀术国学共用一个用户池（同一个邮箱和密码两边通用）。
+> 客户端的做法见[官方服务：接入 xsime.com](official-service-on-site.md)。本文关于邮箱验证码登录、设备签名登录、
+> AI 网关和月度 token 额度的设计只对自建的 `server/` 有效；自建暂缓，`server/` 保留不动。中继、云同步和密钥的设计不受影响，仍待实现。
+
 对应路线图主线 F 的 [#257](https://github.com/scholay-xsime/xsime/issues/257)（官方账号鉴权、中继、云存储与开源 Docker 自部署）。传输协议、设备身份、配对和信封沿用[设备间传字提案](device-transfer-lan-relay.md)（对应 [#255](https://github.com/scholay-xsime/xsime/issues/255)、[#256](https://github.com/scholay-xsime/xsime/issues/256)），本文不重复，只写服务端和账号带来的增量。
 
 术语：
@@ -351,3 +356,4 @@ App 内提供注销入口（App Store 要求）。注销后服务端删除该账
 - 2026-12-08 第 1 版：按维护者当日确定的六项前提写成。
 - 2026-12-08 第 2 版：维护者按建议确定决策 1–4（AI 先只有免费额度、同步一律端到端加密、服务端用 Go、提供恢复码）。
 - 2026-12-08 第 3 版：决策 9 定为先做账号和 AI 网关，里程碑改为 S1 → S2 → S0 → S3，服务端骨架并入 S1，设备身份部分提前定稿；同步范围加入联系人列表，中继一节说明用户之间传字不需要服务端新增功能。
+- 2026-12-15：官方账号和内置 AI 改由 xsime.com 站点（RSSD Center）提供，见文首更新和 [official-service-on-site.md](official-service-on-site.md)。

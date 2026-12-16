@@ -1,0 +1,233 @@
+import CryptoKit
+import Foundation
+
+/// An error the service reported, or a response the client refuses to trust.
+public struct ServiceError: Error, Equatable {
+    public var status: Int
+    public var code: String
+    public var message: String
+
+    public init(status: Int, code: String, message: String) {
+        self.status = status
+        self.code = code
+        self.message = message
+    }
+
+    public static let invalidAddress = ServiceError(status: 0, code: "invalid_address", message: "The service address must be an HTTPS address.")
+    public static let badResponse = ServiceError(status: 0, code: "bad_response", message: "The service sent an unexpected response.")
+    /// The user closed the sign-in page or chose not to agree.
+    public static let signInCancelled = ServiceError(status: 0, code: "sign_in_cancelled", message: "Sign-in was cancelled.")
+    /// The page came back with something this sign-in did not ask for.
+    public static let signInMismatch = ServiceError(status: 0, code: "sign_in_mismatch", message: "The sign-in answer does not belong to this request.")
+    public static let signedOut = ServiceError(status: 401, code: "signed_out", message: "")
+
+    public var isUnauthorized: Bool { status == 401 }
+    /// The service no longer accepts this sign-in: the user has to sign in again.
+    public var endsSession: Bool { status == 401 || code == "account_grant_invalid" || code == "account_client_unknown" }
+}
+
+/// One sign-in this device has started: what it sent with the browser and must show again
+/// when it trades the answer for tokens. It lives in memory only.
+public struct ServiceSignInRequest: Equatable, Sendable {
+    public var address: String
+    public var state: String
+    public var codeVerifier: String
+    /// The site's sign-in page for this request. Open it in the system browser.
+    public var url: URL
+}
+
+public struct ServiceTokens: Equatable, Sendable {
+    public var accessToken: String
+    public var expiresIn: Int
+    public var refreshToken: String
+    public var email: String
+}
+
+/// What the site's AI offers the signed-in account today.
+public struct ServiceAISession: Equatable, Sendable {
+    public var signedIn: Bool
+    public var limit: Int
+    public var remaining: Int
+    public var models: [String]
+    public var defaultModel: String?
+}
+
+public protocol ServiceTransport: Sendable {
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+}
+
+/// URLSession transport that keeps nothing on disk and never follows redirects, so a
+/// token or code cannot be forwarded to another host.
+public final class URLSessionServiceTransport: NSObject, ServiceTransport, URLSessionTaskDelegate, @unchecked Sendable {
+    private lazy var session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 20
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }()
+
+    public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw ServiceError.badResponse }
+        return (data, http)
+    }
+
+    public func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                           newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+/// Stateless client for the account and AI routes a site serves under `/api/`. The site
+/// forwards them to its RSSD Center; this client never talks to the Center itself and holds
+/// nothing but its user's tokens. The contract is the Center's `rssd/SITE-SERVICES.md`,
+/// section "Clients".
+public struct ServiceClient: Sendable {
+    /// The official service. Accounts and 犀术AI are this site's.
+    public static let officialAddress = "https://xsime.com"
+    /// How the site knows this application. The site's owner lists the client and its
+    /// redirect address; a sign-in for any other pair is refused before the user is asked.
+    public static let clientID = "xsime"
+    public static let redirectURI = "xsime://sign-in"
+    public static let callbackScheme = "xsime"
+
+    public let baseURL: URL
+    let transport: ServiceTransport
+
+    /// `address` must be an HTTPS origin. Plain HTTP is accepted only for loopback, for development.
+    public init(address: String, transport: ServiceTransport = URLSessionServiceTransport()) throws {
+        baseURL = try Self.normalize(address)
+        self.transport = transport
+    }
+
+    public var origin: String { baseURL.absoluteString }
+    /// The OpenAI-compatible base address of the site's AI: `chat/completions` under it is the
+    /// site's chat route.
+    public var aiBaseURL: String { origin + "/api/ai/v1" }
+    /// Where the user manages the account itself (password) in a browser.
+    public var accountPage: URL { baseURL.appendingPathComponent("account/") }
+
+    static func normalize(_ address: String) throws -> URL {
+        var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        while text.hasSuffix("/") { text.removeLast() }
+        if !text.contains("://") { text = "https://" + text }
+        guard let parts = URLComponents(string: text), let host = parts.host, !host.isEmpty,
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil, parts.path.isEmpty,
+              parts.scheme == "https" || (parts.scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(host)),
+              let url = parts.url
+        else { throw ServiceError.invalidAddress }
+        return url
+    }
+
+    private func request(_ method: String, _ path: String, token: String? = nil, body: [String: Any]? = nil) async throws -> [String: Any] {
+        var req = URLRequest(url: baseURL.appendingPathComponent(path))
+        req.httpMethod = method
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+        if let body {
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response) = try await transport.send(req)
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        guard (200..<300).contains(response.statusCode) else {
+            let error = json["error"] as? [String: Any]
+            throw ServiceError(status: response.statusCode, code: error?["code"] as? String ?? "http_\(response.statusCode)",
+                               message: error?["message"] as? String ?? "")
+        }
+        return json
+    }
+
+    // MARK: Sign-in
+
+    static func base64URL(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+
+    /// The PKCE challenge for a verifier: the base64url of its SHA-256.
+    static func challenge(for verifier: String) -> String {
+        base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
+    }
+
+    static func randomToken(bytes count: Int) -> String {
+        var generator = SystemRandomNumberGenerator()
+        return base64URL(Data((0..<count).map { _ in UInt8.random(in: .min ... .max, using: &generator) }))
+    }
+
+    /// Starts a sign-in with a fresh verifier and state.
+    public func signInRequest() -> ServiceSignInRequest {
+        signInRequest(verifier: Self.randomToken(bytes: 32), state: Self.randomToken(bytes: 16))
+    }
+
+    func signInRequest(verifier: String, state: String) -> ServiceSignInRequest {
+        var parts = URLComponents(url: baseURL.appendingPathComponent("account/authorize/"), resolvingAgainstBaseURL: false)!
+        parts.queryItems = [
+            URLQueryItem(name: "client_id", value: Self.clientID),
+            URLQueryItem(name: "redirect_uri", value: Self.redirectURI),
+            URLQueryItem(name: "code_challenge", value: Self.challenge(for: verifier)),
+            URLQueryItem(name: "code_challenge_method", value: "S256"),
+            URLQueryItem(name: "state", value: state),
+        ]
+        return ServiceSignInRequest(address: origin, state: state, codeVerifier: verifier, url: parts.url!)
+    }
+
+    /// Reads the address the sign-in page sent the browser back to. Anything that is not this
+    /// request's own answer is refused, so a link from elsewhere cannot finish a sign-in.
+    public static func code(from callback: URL, for request: ServiceSignInRequest) throws -> String {
+        guard let parts = URLComponents(url: callback, resolvingAgainstBaseURL: false),
+              let expected = URLComponents(string: redirectURI),
+              parts.scheme?.lowercased() == expected.scheme, parts.host == expected.host, parts.path == expected.path
+        else { throw ServiceError.signInMismatch }
+        let values = Dictionary((parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first })
+        guard values["state"] == request.state else { throw ServiceError.signInMismatch }
+        if values["error"] != nil { throw ServiceError.signInCancelled }
+        guard let code = values["code"], !code.isEmpty else { throw ServiceError.signInMismatch }
+        return code
+    }
+
+    private static func tokens(_ json: [String: Any]) -> ServiceTokens? {
+        guard (json["tokenType"] as? String)?.lowercased() == "bearer",
+              let access = json["accessToken"] as? String, !access.isEmpty,
+              let ttl = json["expiresIn"] as? Int, ttl > 0,
+              let refresh = json["refreshToken"] as? String, !refresh.isEmpty,
+              let email = (json["account"] as? [String: Any])?["email"] as? String
+        else { return nil }
+        return ServiceTokens(accessToken: access, expiresIn: ttl, refreshToken: refresh, email: email)
+    }
+
+    /// Trades the code the page answered with for this device's tokens. A code works once.
+    public func exchange(code: String, for request: ServiceSignInRequest, deviceName: String?) async throws -> ServiceTokens {
+        var body: [String: Any] = ["grantType": "authorization_code", "code": code, "codeVerifier": request.codeVerifier,
+                                   "clientId": Self.clientID, "redirectUri": Self.redirectURI]
+        if let deviceName, !deviceName.isEmpty { body["deviceName"] = String(deviceName.prefix(80)) }
+        guard let tokens = Self.tokens(try await self.request("POST", "api/account/token", body: body)) else { throw ServiceError.badResponse }
+        return tokens
+    }
+
+    /// Replaces both tokens. The old pair stops working at once, so the caller keeps the answer.
+    public func refresh(refreshToken: String) async throws -> ServiceTokens {
+        let json = try await request("POST", "api/account/token",
+                                     body: ["grantType": "refresh_token", "refreshToken": refreshToken, "clientId": Self.clientID])
+        guard let tokens = Self.tokens(json) else { throw ServiceError.badResponse }
+        return tokens
+    }
+
+    /// Ends this device's sign-in at the service.
+    public func revoke(refreshToken: String) async throws {
+        _ = try await request("POST", "api/account/token/revoke", body: ["refreshToken": refreshToken])
+    }
+
+    // MARK: AI
+
+    /// Today's allowance and the models on offer for the signed-in account.
+    public func aiSession(token: String) async throws -> ServiceAISession {
+        let json = try await request("GET", "api/ai/session", token: token)
+        guard let signedIn = json["signedIn"] as? Bool, let limit = json["limit"] as? Int, let remaining = json["remaining"] as? Int
+        else { throw ServiceError.badResponse }
+        return ServiceAISession(signedIn: signedIn, limit: limit, remaining: remaining,
+                                models: json["models"] as? [String] ?? [], defaultModel: json["defaultModel"] as? String)
+    }
+}
