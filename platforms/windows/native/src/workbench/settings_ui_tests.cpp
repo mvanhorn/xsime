@@ -1121,8 +1121,13 @@ void TestSettingsPreserveRuntimeAndStreaming() {
     // This fixture intentionally has no real foreground host. First prove
     // that the production timer revokes the synthetic peer, then isolate the
     // settings/stream lifetime checks from that unrelated 25 ms timer race.
+    // Bind reopens the Buffer, and WM_TIMER is the lowest-priority message on
+    // the UI thread: a loaded 32-bit runner has missed 3 s here while the
+    // reopened window was still being shown and painted. The check is that
+    // the production timer revokes, not how soon, so allow the same 15 s as
+    // the cold open.
     WaitUntil([&] { return !runtime.Capturing(target); },
-              "production foreground timer revokes the synthetic host");
+              "production foreground timer revokes the synthetic host", 15000);
     Check(SendMessageW(position_driver.load(), kFixtureStopForegroundTimer, 0,
                        reinterpret_cast<LPARAM>(windows().buffer)) != FALSE,
           "owned UI driver isolates synthetic host from the foreground timer");

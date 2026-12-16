@@ -224,15 +224,33 @@ void CheckUnavailablePassThroughAndNoReplay(bool legacy_broker) {
   }
   Expect(WaitForContext(client.get(), 1001), "connected context bound");
 
+  // A cold Broker's first engine page can outlast the client's 200 ms key
+  // budget on a slow 32-bit runner. The client then fails that key open and
+  // retires the connection without replay, which is the production contract.
+  // Only that exact outcome (unavailable, disconnected, after the budget) is
+  // a cold start: reconnect to a fresh context and type a new letter. The
+  // composition check below still proves no earlier key was replayed.
+  constexpr ULONGLONG kKeyBudgetFloorMillis = 180;  // 200 ms less tick jitter
   BrokerInputState live;
-  const auto first_key_started = GetTickCount64();
-  const auto first_key_result =
-      client->HandleKey({BrokerKeyPhase::kKeyDown, 'N', 1}, &live);
-  if (first_key_result != BrokerKeyResult::kConsumed)
-    std::cerr << "first connected key result=" << static_cast<int>(first_key_result)
-              << " elapsed_ms=" << GetTickCount64() - first_key_started
-              << " connected=" << client->IsConnected()
+  auto first_key_result = BrokerKeyResult::kUnavailable;
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    const auto first_key_started = GetTickCount64();
+    first_key_result = client->HandleKey({BrokerKeyPhase::kKeyDown, 'N', 1}, &live);
+    const auto elapsed = GetTickCount64() - first_key_started;
+    if (first_key_result == BrokerKeyResult::kConsumed) break;
+    const bool connected = client->IsConnected();
+    std::cerr << "first connected key attempt=" << attempt
+              << " result=" << static_cast<int>(first_key_result)
+              << " elapsed_ms=" << elapsed << " connected=" << connected
               << " has_snapshot=" << live.has_snapshot << '\n';
+    if (first_key_result != BrokerKeyResult::kUnavailable || connected ||
+        live.has_snapshot || elapsed < kKeyBudgetFloorMillis)
+      break;
+    client->BeginConnect();  // retires the old pipe first
+    const auto retry_at = GetTickCount64();
+    while (!client->IsConnected() && GetTickCount64() - retry_at < 15000) Sleep(50);
+    if (!WaitForContext(client.get(), 1011 + attempt)) break;
+  }
   Expect(first_key_result == BrokerKeyResult::kConsumed,
          "connected KeyDown is processed");
   Expect(live.has_snapshot && live.composing,
