@@ -33,6 +33,9 @@ private final class FakeSite: ServiceTransport, @unchecked Sendable {
     private(set) var refreshCalls = 0
     private(set) var revoked: [String] = []
     private(set) var deviceNames: [String] = []
+    /// The account's password, which deleting it asks for again.
+    let password = "stand-in-password"
+    private(set) var deleted = false
     private var codes: [String: String] = [:] // code → challenge
     private var generation = 0
     private var live = false
@@ -111,6 +114,13 @@ private final class FakeSite: ServiceTransport, @unchecked Sendable {
                 if token == "rssd_rt_\(generation)" { live = false }
             }
             return reply(request, 200, ["signedIn": false])
+        case ("POST", "/api/account/delete"):
+            guard live, bearer == "rssd_at_\(generation)" else { return failure(request, 401, "account_token_invalid") }
+            guard body["password"] as? String == password else { return failure(request, 403, "account_wrong_password") }
+            // The account and every sign-in with it go.
+            deleted = true
+            live = false
+            return reply(request, 201, ["deleted": true, "signedIn": false, "account": NSNull()])
         case ("GET", "/api/ai/session"):
             if aiOff { return failure(request, 403, "service_unavailable") }
             guard live, bearer == "rssd_at_\(generation)" else { return failure(request, 401, "account_token_invalid") }
@@ -414,6 +424,67 @@ final class ServiceAccountTests: XCTestCase {
         XCTAssertNil(saved)
     }
 
+    func testDeletingTheAccountNeedsThePasswordAndEndsTheSession() async throws {
+        let site = FakeSite(), clock = Clock(), account = make(site, clock: clock)
+        await expect("signed_out") { try await account.deleteAccount(password: site.password) }
+
+        try await signIn(account, site)
+        // A wrong password, or no network, leaves the account and this sign-in as they were.
+        await expect("account_wrong_password") { try await account.deleteAccount(password: "wrong") }
+        site.offline = true
+        do { try await account.deleteAccount(password: site.password); XCTFail("deleted while offline") } catch {}
+        site.offline = false
+        var stored = await account.credentials()
+        XCTAssertNotNil(stored)
+        XCTAssertFalse(site.deleted)
+
+        // An access token about to expire is refreshed first.
+        clock.advance(3590)
+        try await account.deleteAccount(password: site.password)
+        XCTAssertTrue(site.deleted)
+        XCTAssertEqual(site.refreshCalls, 1)
+        stored = await account.credentials()
+        XCTAssertNil(stored)
+        XCTAssertTrue(site.revoked.isEmpty) // nothing left to revoke
+    }
+
+    @MainActor
+    func testModelDeletesTheAccount() async throws {
+        let site = FakeSite(), account = make(site)
+        try await signIn(account, site)
+        let model = ServiceAccountModel(account: account, address: "https://svc.test", deviceName: nil)
+        await model.load()
+        XCTAssertEqual(model.phase, .signedIn)
+        XCTAssertNotNil(model.ai)
+
+        var gone = await model.deleteAccount(password: "")
+        XCTAssertFalse(gone)
+        gone = await model.deleteAccount(password: "wrong")
+        XCTAssertFalse(gone)
+        XCTAssertEqual(model.phase, .signedIn)
+        XCTAssertEqual(model.error?.code, "account_wrong_password")
+        XCTAssertFalse(ServiceText.message(for: try XCTUnwrap(model.error), chinese: true).contains("account_wrong_password"))
+        model.clearError()
+        XCTAssertNil(model.error)
+
+        gone = await model.deleteAccount(password: site.password)
+        XCTAssertTrue(gone)
+        XCTAssertEqual(model.phase, .signedOut)
+        XCTAssertTrue(model.accountDeleted)
+        XCTAssertNil(model.credentials)
+        XCTAssertNil(model.ai) // the built-in AI entry goes with it
+        XCTAssertTrue(model.aiChecked)
+        XCTAssertNil(model.error)
+
+        // Signing in again (a new account) clears the notice.
+        await model.signIn { page, _ in
+            let state = URLComponents(url: page, resolvingAgainstBaseURL: false)!.queryItems!.first { $0.name == "state" }!.value!
+            return site.agree(to: ServiceSignInRequest(address: "https://svc.test", state: state, codeVerifier: "", url: page))
+        }
+        XCTAssertEqual(model.phase, .signedIn)
+        XCTAssertFalse(model.accountDeleted)
+    }
+
     @MainActor
     func testModelSignsInThroughTheBrowser() async throws {
         let site = FakeSite(), account = make(site)
@@ -503,7 +574,8 @@ final class ServiceAccountTests: XCTestCase {
         let opened = try await page("/api/account/session")
         let csrf = try XCTUnwrap(opened["csrf"] as? String)
         let email = "swift-\(UUID().uuidString.prefix(8).lowercased())@example.test"
-        _ = try await page("/api/account/register", csrf: csrf, body: ["email": email, "password": "stand-in-only-\(UUID().uuidString)"])
+        let password = "stand-in-only-\(UUID().uuidString)"
+        _ = try await page("/api/account/register", csrf: csrf, body: ["email": email, "password": password])
         let query = URLComponents(url: request.url, resolvingAgainstBaseURL: false)!.queryItems!
         let asked: [String: Any] = Dictionary(uniqueKeysWithValues: [("clientId", "client_id"), ("redirectUri", "redirect_uri"),
             ("codeChallenge", "code_challenge"), ("codeChallengeMethod", "code_challenge_method"), ("state", "state")]
@@ -556,11 +628,34 @@ final class ServiceAccountTests: XCTestCase {
         await account.signOut()
         do { _ = try await direct.refresh(refreshToken: again.refreshToken); XCTFail("signed out, yet the refresh token worked") }
         catch let error as ServiceError { XCTAssertEqual(error.code, "account_grant_invalid") }
+
+        // Deleting the account from the app: a wrong password changes nothing, the right one
+        // ends every sign-in, and the address no longer signs in.
+        let third = try await account.beginSignIn(address: address)
+        let query3 = URLComponents(url: third.url, resolvingAgainstBaseURL: false)!.queryItems!
+        var asked3 = asked
+        asked3["codeChallenge"] = query3.first { $0.name == "code_challenge" }!.value!
+        asked3["state"] = third.state
+        let agreed3 = try await page("/api/account/authorize", csrf: csrf, body: asked3)
+        let callback3 = try XCTUnwrap(URL(string: try XCTUnwrap(agreed3["callback"] as? String)))
+        let last = try await account.completeSignIn(third, callback: callback3, deviceName: nil)
+        do { try await account.deleteAccount(password: "not-" + password); XCTFail("deleted with a wrong password") }
+        catch let error as ServiceError { XCTAssertEqual(error.code, "account_wrong_password") }
+        let kept = await account.credentials()
+        XCTAssertNotNil(kept)
+        try await account.deleteAccount(password: password)
+        let cleared = await account.credentials()
+        XCTAssertNil(cleared)
+        do { _ = try await direct.refresh(refreshToken: last.refreshToken); XCTFail("the account is gone, yet its refresh token worked") }
+        catch let error as ServiceError { XCTAssertEqual(error.code, "account_grant_invalid") }
+        // The page's own session for that account ended too.
+        let after = try await page("/api/account/session")
+        XCTAssertNotEqual(after["signedIn"] as? Bool, true)
     }
 
     func testMessagesCoverTheServiceCodes() {
         for code in ["invalid_address", "bad_response", "sign_in_mismatch", "account_client_unknown", "account_grant_invalid",
-                     "account_rate_limited", "service_unavailable", "account_token_invalid", "signed_out"] {
+                     "account_rate_limited", "account_wrong_password", "service_unavailable", "account_token_invalid", "signed_out"] {
             let error = ServiceError(status: 400, code: code, message: "")
             XCTAssertFalse(ServiceText.message(for: error, chinese: true).contains(code), code)
             XCTAssertFalse(ServiceText.message(for: error, chinese: false).contains(code), code)

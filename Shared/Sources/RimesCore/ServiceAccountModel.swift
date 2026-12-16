@@ -43,6 +43,8 @@ public final class ServiceAccountModel: ObservableObject {
     @Published public private(set) var aiAllowance: ServiceAIAllowance?
     /// True once the service has been asked what it offers in this session.
     @Published public private(set) var aiChecked = false
+    /// The account was deleted from this screen. Cleared by the next sign-in.
+    @Published public private(set) var accountDeleted = false
 
     public let address: String
     private let account: ServiceAccount
@@ -116,9 +118,30 @@ public final class ServiceAccountModel: ObservableObject {
             defer { if phase == .signingIn { phase = .signedOut } }
             let callback = try await browser(request.url, ServiceClient.callbackScheme)
             credentials = try await account.completeSignIn(request, callback: callback, deviceName: deviceName)
+            accountDeleted = false
             phase = .signedIn
         }
         if phase == .signedIn { await refresh() }
+    }
+
+    /// Forgets the last error, so a new dialog does not open on an old message.
+    public func clearError() { error = nil }
+
+    /// Deletes the account for good after the user typed its password again. Returns true when
+    /// it is gone; on a wrong password or a failure `error` says why and the session stays.
+    @discardableResult
+    public func deleteAccount(password: String) async -> Bool {
+        guard !password.isEmpty else { return false }
+        var deleted = false
+        await run {
+            try await account.deleteAccount(password: password)
+            deleted = true
+        }
+        if deleted {
+            showSignedOut()
+            accountDeleted = true
+        }
+        return deleted
     }
 
     public func signOut() async {
@@ -128,6 +151,13 @@ public final class ServiceAccountModel: ObservableObject {
 }
 
 public enum ServiceText {
+    /// What deleting the account does, shown before the user confirms with the password.
+    public static func deleteConsequences(email: String, host: String, chinese: Bool) -> String {
+        chinese
+            ? "将永久注销账号 \(email)，无法恢复。\n\n这个账号属于 \(host) 的账号体系：注销后，所有使用这个账号的网站和应用都不能再用它登录，所有设备上的登录立即失效，犀术AI 随之移除。同一个邮箱以后可以重新注册，但那是一个新账号。\n\n本机的输入法数据（词库、设置、短语等）不受影响。\n\n请输入这个账号的密码确认。密码只用于这一次确认，不会保存。"
+            : "The account \(email) will be deleted for good. This cannot be undone.\n\nThe account belongs to the account system of \(host): once deleted, no site or app that uses it can sign in with it, every sign-in on every device ends at once, and XSIME AI is removed. The same email can register again later, as a new account.\n\nInput method data on this device (dictionaries, settings, phrases) is not affected.\n\nEnter the account's password to confirm. It is used for this confirmation only and is not stored."
+    }
+
     /// A message for the user. The service's own messages are not shown: they are in one language only.
     public static func message(for error: ServiceError, chinese: Bool) -> String {
         func pick(_ zh: String, _ en: String) -> String { chinese ? zh : en }
@@ -138,6 +168,7 @@ public enum ServiceText {
         case "sign_in_mismatch": return pick("登录页返回的内容与这次登录不符，已停止。请重新登录。", "The sign-in page answered for a different request. Sign in again.")
         case "account_client_unknown": return pick("这个服务还不接受本应用登录。", "This service does not accept sign-ins from this app yet.")
         case "account_grant_invalid": return pick("这次登录已过期或已用过，请重新登录。", "This sign-in has expired or was already used. Sign in again.")
+        case "account_wrong_password": return pick("密码不正确。", "The password is not correct.")
         case "account_rate_limited": return pick("请求太频繁，请稍后再试。", "Too many requests. Try again later.")
         case "service_unavailable": return pick("这个服务暂未开放账号功能。", "This service does not offer accounts right now.")
         case "account_token_invalid", "signed_out": return pick("登录已失效，请重新登录。", "You have been signed out. Sign in again.")

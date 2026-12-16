@@ -28,6 +28,20 @@
 - 服务端明确表示登录已结束（`account_grant_invalid`、`account_client_unknown`、401）时，本机清掉会话，界面回到未登录。
   网络不通、限流（429）和服务端故障（5xx）不清会话。
 
+## 注销账号
+
+App 内可以注销（App Store 要求）。已登录时设置页最下面有"注销账号…"：
+
+1. 先说明后果：立即永久删除，不能恢复；账号属于站点的账号池，所有共用它的网站和应用都不能再用它登录，
+   所有设备上的登录立即结束，犀术AI 随之移除；同一个邮箱以后可以重新注册，但是新账号；本机的输入法数据不受影响。
+2. 用户在 App 里再输一次这个账号的密码确认。密码只放在这次请求的请求体里，不保存、不进日志。
+3. 客户端带访问令牌调 `POST /api/account/delete` `{password}`，应答 `{deleted: true}` 后清掉本机会话，
+   界面回到未登录并显示"账号已注销"。
+4. 密码错返回 `account_wrong_password`（403），提示"密码不正确"，会话不动；断网、限流、服务端故障同样不动会话。
+   访问令牌快过期时先刷新再调，和其他带令牌的调用一样。
+
+接口约定见 rssd 仓库 `docs/app-sites.md` 的"注销账号"一节（scholay-rssd/rssd#277、scholay-rssd/rssd-center#106）。
+
 ## 犀术AI
 
 - 登录后，客户端带令牌读 `GET /api/ai/session`，得到可用模型、默认模型和今天的次数（`limit`、`remaining`）。
@@ -41,7 +55,7 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| `Shared/Sources/RimesCore/ServiceClient.swift` | 站点接口的无状态客户端：登录地址和 PKCE、回跳地址的核对、换令牌、刷新、吊销、AI 会话 |
+| `Shared/Sources/RimesCore/ServiceClient.swift` | 站点接口的无状态客户端：登录地址和 PKCE、回跳地址的核对、换令牌、刷新、吊销、注销账号、AI 会话 |
 | `Shared/Sources/RimesCore/ServiceAccount.swift` | 本机会话：钥匙串存取、跨进程串行刷新、带令牌的调用 |
 | `Shared/Sources/RimesCore/ServiceAccountModel.swift` | 设置页的状态，三个平台共用 |
 | `Shared/Sources/RimesCore/ServiceSignInBrowser.swift` | 系统登录窗口的封装 |
@@ -50,7 +64,7 @@
 
 ## 测试
 
-- `swift test --package-path Shared`：用一个按约定应答的替身站点测登录、换码、刷新、重放、跨进程刷新和界面状态。
+- `swift test --package-path Shared`：用一个按约定应答的替身站点测登录、换码、刷新、重放、跨进程刷新、注销和界面状态。
 - 对着 rssd 的本地假服务跑全流程（需要 rssd 仓库）：
 
   ```bash
@@ -66,6 +80,7 @@
 
 - xsime.com 开通账号和 AI，登记客户端 `xsime`（回调 `xsime://sign-in`），站点放行账号页并转发接口，
   包括 `/api/ai/v1/chat/completions`。
-- **App 内注销账号。** App Store 要求能在 App 内发起注销。站点现在没有用户自助注销，这一项补上之前 iOS 版不能对外开放账号入口。
+- 站点放行 `POST /api/account/delete`（nginx 转给 Center，`Authorization` 原样带上），Center 换上带注销的版本。
+  客户端这一侧已经做好，见[注销账号](#注销账号)。
 - 隐私政策和商店隐私标签按新的数据流更新：邮箱、设备名称、主动提交给 AI 的文本发往 xsime.com。
 - Android、Windows、Linux 三端未接。

@@ -14,6 +14,7 @@ struct ServiceAccountView: View {
     @State private var aiRoute: UUID?
     @State private var aiError: String?
     @State private var browser = ServiceSignInBrowser { NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor() }
+    @State private var deleting = false
 
     /// Keeps the 犀术AI entry in the Provider catalog in line with the signed-in service.
     private func syncBuiltInAI() {
@@ -52,9 +53,15 @@ struct ServiceAccountView: View {
         .task { await model.load() }
         .onChange(of: model.aiChecked) { _ in syncBuiltInAI() }
         .onChange(of: model.ai) { _ in syncBuiltInAI() }
+        .sheet(isPresented: $deleting) { ServiceAccountDeleteSheet(model: model, host: host, isPresented: $deleting) }
     }
 
     @ViewBuilder private var signedOut: some View {
+        if model.accountDeleted {
+            Section {
+                Text("账号已注销。本机数据没有变化。").foregroundStyle(.secondary)
+            }
+        }
         Section {
             Button(model.phase == .signingIn ? "正在等待浏览器里的登录…" : "登录或注册…") {
                 Task { await model.signIn { page, scheme in try await browser.open(page, scheme: scheme) } }
@@ -107,6 +114,54 @@ struct ServiceAccountView: View {
             Button("退出登录", role: .destructive) { Task { await model.signOut() } }
         } footer: {
             Text("退出登录不影响本机数据。").font(.footnote).foregroundStyle(.secondary)
+        }
+        Section {
+            Button("注销账号…", role: .destructive) { deleting = true }
+        } footer: {
+            Text("永久删除这个账号。").font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Asks for the password once more, after saying what deleting the account does.
+struct ServiceAccountDeleteSheet: View {
+    @ObservedObject var model: ServiceAccountModel
+    let host: String
+    @Binding var isPresented: Bool
+    @State private var password = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("注销账号").font(.headline)
+            Text(ServiceText.deleteConsequences(email: model.credentials?.email ?? "", host: host, chinese: true))
+                .fixedSize(horizontal: false, vertical: true)
+            SecureField("密码", text: $password)
+                .textContentType(.password)
+                .onSubmit(confirm)
+            if let error = model.error {
+                Text(ServiceText.message(for: error, chinese: true)).foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("取消", role: .cancel) { isPresented = false }
+                    .keyboardShortcut(.cancelAction)
+                Button("永久注销", role: .destructive, action: confirm)
+                    .disabled(password.isEmpty || model.busy)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+        .disabled(model.busy)
+        .onAppear { model.clearError() }
+        .onDisappear { password = "" }
+    }
+
+    private func confirm() {
+        guard !password.isEmpty else { return }
+        let typed = password
+        Task {
+            if await model.deleteAccount(password: typed) { isPresented = false }
+            password = ""
         }
     }
 }
