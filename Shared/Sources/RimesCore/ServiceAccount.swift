@@ -223,7 +223,7 @@ public actor ServiceAccount {
         do {
             return try await authorized { client, token in
                 let session = try await client.aiSession(token: token)
-                guard session.signedIn, session.available else { return ServiceAIStatus(offer: nil, allowance: nil) }
+                guard session.signedIn else { return ServiceAIStatus(offer: nil, allowance: nil) }
                 return ServiceAIStatus(offer: ServiceAIOffer(baseURL: client.aiBaseURL),
                                        allowance: ServiceAIAllowance(limit: session.limit, remaining: session.remaining))
             }

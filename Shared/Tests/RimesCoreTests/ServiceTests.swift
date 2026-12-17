@@ -123,8 +123,8 @@ private final class FakeSite: ServiceTransport, @unchecked Sendable {
         case ("GET", "/api/ai/session"):
             if aiOff { return failure(request, 403, "service_unavailable") }
             guard live, bearer == "rssd_at_\(generation)" else { return failure(request, 401, "account_token_invalid") }
-            var json: [String: Any] = ["signedIn": true, "day": "2026-12-15", "limit": 300, "remaining": 298, "models": models, "ownKey": false]
-            json["defaultModel"] = models.first
+            var json: [String: Any] = ["signedIn": true, "day": "2026-12-15", "limit": 300, "remaining": 298, "ownKey": false]
+            if !models.isEmpty { json["models"] = models; json["defaultModel"] = models[0] }
             return reply(request, 200, json)
         default:
             return failure(request, 404, "not_found")
@@ -356,10 +356,11 @@ final class ServiceAccountTests: XCTestCase {
         XCTAssertEqual(status.allowance, ServiceAIAllowance(limit: 300, remaining: 298))
         XCTAssertFalse(String(describing: status).contains("deep"))
 
-        // No models, or the AI switched off for the site: no offer, and the session stays.
+        // A site that no longer lists its models still offers its AI; switched off, it does not,
+        // and the session stays.
         site.models = []
         status = try await account.aiStatus()
-        XCTAssertEqual(status, ServiceAIStatus(offer: nil, allowance: nil))
+        XCTAssertNotNil(status.offer)
         site.aiOff = true
         status = try await account.aiStatus()
         XCTAssertNil(status.offer)
