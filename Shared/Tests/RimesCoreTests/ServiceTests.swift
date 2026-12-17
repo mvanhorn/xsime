@@ -594,6 +594,20 @@ final class ServiceAccountTests: XCTestCase {
         XCTAssertEqual(status.offer?.baseURL, address + "/api/ai/v1")
         XCTAssertEqual(status.allowance?.limit, 30)
 
+        // The keyboard's AI request, in the messages format, read by the client's own decoder.
+        // (AIRequest.make wants https, which the stand-in does not serve, so the request is put together here.)
+        var call = URLRequest(url: URL(string: address + "/api/ai/v1/messages")!)
+        call.httpMethod = "POST"
+        call.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        call.setValue("Bearer \(saved.accessToken)", forHTTPHeaderField: "Authorization")
+        call.httpBody = try JSONSerialization.data(withJSONObject: AIMessagesFormat.body(fromChat: [
+            "model": BuiltInAI.model, "stream": true, "thinking": ["type": "disabled"],
+            "messages": [["role": "system", "content": "润色"], ["role": "user", "content": "今日宜忌"]]]))
+        let reply = try await AIClient().generate(call) { _, _ in }
+        XCTAssertTrue(reply.contains("今日宜忌"), reply)
+        let afterReply = try await account.aiStatus()
+        XCTAssertEqual(afterReply.allowance?.remaining, 29)
+
         clock.advance(3590)
         status = try await account.aiStatus()
         let rotated = await account.credentials()
