@@ -46,6 +46,22 @@ module RimesRelease
     end
   end
 
+  # What external TestFlight testers are asked to try, in the three store languages.
+  def self.beta_notes(root)
+    require 'json'
+    notes = JSON.parse(File.read(File.join(root, 'AppStore', 'testflight', 'what-to-test.json'), encoding: 'UTF-8'))
+    raise 'Supply nonempty TestFlight notes in en-US, zh-Hans and zh-Hant' unless %w[en-US zh-Hans zh-Hant].all? { |l| notes[l].is_a?(String) && !notes[l].strip.empty? && notes[l].length <= 4000 }
+    notes.slice('en-US', 'zh-Hans', 'zh-Hant')
+  end
+
+  # External TestFlight group names, comma-separated, as App Store Connect shows them.
+  def self.beta_groups(value)
+    groups = value.to_s.split(',').map(&:strip).reject(&:empty?).uniq
+    raise 'Name at least one external TestFlight group' if groups.empty?
+    raise 'Invalid TestFlight group name' unless groups.all? { |g| g.length <= 100 && !/[\x00-\x1f]/.match?(g) }
+    groups
+  end
+
   def self.review_notes(root)
     notes = File.read(File.join(root, 'AppStore', 'review-notes.txt'), encoding: 'UTF-8').strip
     raise 'Invalid App Store review notes' if notes.empty? || notes.length > 4000

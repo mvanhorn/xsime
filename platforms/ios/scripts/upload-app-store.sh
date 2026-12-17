@@ -4,13 +4,18 @@
 # Organizer. Optionally submit the processed build for App Review.
 #
 #   ASC_KEY_ID=… ASC_ISSUER_ID=… ASC_KEY_PATH=/path/AuthKey_XXXX.p8 \
-#     platforms/ios/scripts/upload-app-store.sh --build 68 [--submit]
+#     platforms/ios/scripts/upload-app-store.sh --build 68 [--submit | --beta "Group"]
+#
+# Every upload reaches TestFlight's internal testers once Apple processes it.
 #
 # Options:
 #   --build N       Build number (CFBundleVersion). Must be new for Apple.
 #   --submit        After Apple processes the build, attach the release notes
 #                   and submit it for App Review with automatic release
 #                   (Fastlane lane submit_local_upload; needs Ruby >= 3.0).
+#   --beta GROUPS   Instead, send the build to these external TestFlight groups
+#                   (comma-separated names) with AppStore/testflight notes and
+#                   submit it for beta review (Fastlane lane beta_local_upload).
 #   --skip-tests    Skip the hosted simulator tests (build checks still run).
 #   --check-only    Run every precondition check, then stop before building.
 #
@@ -27,15 +32,17 @@ APP_APPLE_ID=6814620242
 
 BUILD=""
 SUBMIT=0
+BETA=""
 SKIP_TESTS=0
 CHECK_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --build) BUILD="${2:-}"; shift 2 ;;
     --submit) SUBMIT=1; shift ;;
+    --beta) BETA="${2:-}"; shift 2 ;;
     --skip-tests) SKIP_TESTS=1; shift ;;
     --check-only) CHECK_ONLY=1; shift ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 64 ;;
   esac
 done
@@ -86,13 +93,21 @@ else
   [ $(( 8#$mode & 077 )) -eq 0 ] || fail "Key file is readable by others (mode $mode); run chmod 600 on it"
 fi
 
+[ "$SUBMIT" -eq 1 ] && [ -n "$BETA" ] && fail "Use --submit or --beta, not both: a build goes to App Review or to beta review"
+if [ -n "$BETA" ]; then
+  ruby -r "$IOS/scripts/release-config.rb" -e 'RimesRelease.beta_groups(ARGV.fetch(0)); RimesRelease.beta_notes(ARGV.fetch(1))' "$BETA" "$IOS" \
+    || fail "--beta needs group names and valid AppStore/testflight/what-to-test.json"
+fi
+
 # Tools.
 [ -d "$DEVELOPER_DIR" ] || fail "Xcode not found at DEVELOPER_DIR=$DEVELOPER_DIR"
 xcrun --find altool >/dev/null 2>&1 || fail "altool not found in the selected Xcode"
-if [ "$SUBMIT" -eq 1 ]; then
+if [ "$SUBMIT" -eq 1 ] || [ -n "$BETA" ]; then
   ruby -e 'exit(Gem::Version.new(RUBY_VERSION) >= Gem::Version.new("3.0") ? 0 : 1)' \
-    || fail "--submit needs Ruby >= 3.0 for Fastlane (for example: brew install ruby, then put it first on PATH)"
-  command -v bundle >/dev/null 2>&1 || fail "--submit needs Bundler"
+    || fail "--submit and --beta need Ruby >= 3.0 for Fastlane (for example: brew install ruby, then put it first on PATH)"
+  command -v bundle >/dev/null 2>&1 || fail "--submit and --beta need Bundler"
+fi
+if [ "$SUBMIT" -eq 1 ]; then
   ruby -r "$IOS/scripts/release-config.rb" -e 'RimesRelease.store_descriptions(ARGV.fetch(0)); RimesRelease.review_notes(ARGV.fetch(0))' "$IOS" \
     || fail "--submit needs valid localized descriptions and review notes"
 fi
@@ -175,7 +190,8 @@ PY
 }
 write_receipt version "$VERSION" build "$BUILD" commit "$COMMIT" \
   bundleID "$BUNDLE" appAppleID "$APP_APPLE_ID" ipaSHA256 "$IPA_SHA" \
-  upload "Succeeded" submission "$([ "$SUBMIT" -eq 1 ] && echo pending || echo "not requested")"
+  upload "Succeeded" submission "$([ "$SUBMIT" -eq 1 ] && echo pending || echo "not requested")" \
+  testflight "$([ -n "$BETA" ] && echo "external: pending" || echo "internal only")"
 
 if [ "$SUBMIT" -eq 1 ]; then
   step "Submitting $VERSION ($BUILD) for App Review"
@@ -189,8 +205,21 @@ if [ "$SUBMIT" -eq 1 ]; then
     upload "Succeeded" submission "see submission.json"
 fi
 
+if [ -n "$BETA" ]; then
+  step "Sending $VERSION ($BUILD) to external TestFlight testers and beta review"
+  (cd "$IOS" && bundle install --quiet && \
+    FASTLANE_SKIP_UPDATE_CHECK=1 FASTLANE_HIDE_CHANGELOG=1 FASTLANE_OPT_OUT_USAGE=1 \
+    ASC_KEY_PATH="$KEY_REAL" RIMES_IOS_VERSION="$VERSION" RIMES_IOS_BUILD="$BUILD" \
+    RIMES_IOS_COMMIT="$COMMIT" RIMES_IOS_BETA_GROUPS="$BETA" RIMES_IOS_BETA_RECEIPT="$OUT/testflight.json" \
+    bundle exec fastlane ios beta_local_upload)
+  write_receipt version "$VERSION" build "$BUILD" commit "$COMMIT" \
+    bundleID "$BUNDLE" appAppleID "$APP_APPLE_ID" ipaSHA256 "$IPA_SHA" \
+    upload "Succeeded" submission "not requested" testflight "see testflight.json"
+fi
+
 step "Done"
 echo "Receipt: $OUT/receipt.json"
 [ "$SUBMIT" -eq 1 ] && echo "Submission: $OUT/submission.json"
+[ -n "$BETA" ] && echo "TestFlight: $OUT/testflight.json"
 echo "Upload, processing, App Review and store availability are separate states;"
 echo "read them back in App Store Connect before recording the release."
