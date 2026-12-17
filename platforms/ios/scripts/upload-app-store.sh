@@ -1,15 +1,23 @@
 #!/bin/bash
 # Build, cloud-sign, verify and upload the iOS app to App Store Connect from
-# this Mac with an App Store Connect API key, without the browser or Xcode
-# Organizer. Optionally submit the processed build for App Review.
+# this Mac, without the browser or Xcode Organizer, then hand the processed
+# build to every internal TestFlight group. Optionally submit it for App Review
+# or external beta review.
 #
-#   ASC_KEY_ID=… ASC_ISSUER_ID=… ASC_KEY_PATH=/path/AuthKey_XXXX.p8 \
-#     platforms/ios/scripts/upload-app-store.sh --build 68 [--submit | --beta "Group"]
+#   platforms/ios/scripts/upload-app-store.sh [--submit | --beta "Group"]
 #
-# Every upload reaches TestFlight's internal testers once Apple processes it.
+# Signing uses the Apple ID signed in to Xcode (Settings > Accounts), which
+# needs the Admin or Account Holder role for cloud distribution signing.
+# The App Store Connect API key validates, uploads and talks to TestFlight; a
+# Developer-role key is enough. Give it as ASC_KEY_ID, ASC_ISSUER_ID and
+# ASC_KEY_PATH, or as an ASC_CONFIG JSON file with key_id, issuer_id and
+# private_key_file (default ~/.config/rimes-release/notarization.json).
 #
 # Options:
-#   --build N       Build number (CFBundleVersion). Must be new for Apple.
+#   --build N       Build number (CFBundleVersion). Default: one above the
+#                   highest build App Store Connect already lists.
+#   --sign-with key Sign with the API key instead of the Xcode account; only
+#                   an Admin-role key can do this.
 #   --submit        After Apple processes the build, attach the release notes
 #                   and submit it for App Review with automatic release
 #                   (Fastlane lane submit_local_upload; needs Ruby >= 3.0).
@@ -18,6 +26,7 @@
 #                   submit it for beta review (Fastlane lane beta_local_upload).
 #   --skip-tests    Skip the hosted simulator tests (build checks still run).
 #   --check-only    Run every precondition check, then stop before building.
+#   --no-internal   Do not add the build to the internal TestFlight groups.
 #
 # The key file stays outside the repository; it is only passed by path to
 # Apple's tools and never copied, printed or written into a receipt.
@@ -31,6 +40,8 @@ BUNDLE=org.scholay.rimes.ios
 APP_APPLE_ID=6814620242
 
 BUILD=""
+SIGN_WITH=xcode
+INTERNAL=1
 SUBMIT=0
 BETA=""
 SKIP_TESTS=0
@@ -38,11 +49,13 @@ CHECK_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --build) BUILD="${2:-}"; shift 2 ;;
+    --sign-with) SIGN_WITH="${2:-}"; shift 2 ;;
+    --no-internal) INTERNAL=0; shift ;;
     --submit) SUBMIT=1; shift ;;
     --beta) BETA="${2:-}"; shift 2 ;;
     --skip-tests) SKIP_TESTS=1; shift ;;
     --check-only) CHECK_ONLY=1; shift ;;
-    -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 64 ;;
   esac
 done
@@ -73,13 +86,21 @@ VERSION="$(ruby -r "$IOS/scripts/release-config.rb" -ryaml -e '
   RimesRelease.notes(root, v)
   puts v' "$IOS" 2>&1)" || { fail "Version or release notes: $VERSION"; VERSION=""; }
 
-if [ -z "$BUILD" ]; then
-  fail "Pass --build N (a build number Apple has not seen for this app)"
-elif ! [[ "$BUILD" =~ ^(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){0,2}$ ]]; then
+if [ -n "$BUILD" ] && ! [[ "$BUILD" =~ ^(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){0,2}$ ]]; then
   fail "Build number '$BUILD' is not in Apple's N[.N[.N]] format"
 fi
 
 # Credentials: only presence, shape and file permissions are checked here.
+ASC_CONFIG="${ASC_CONFIG:-$HOME/.config/rimes-release/notarization.json}"
+if [ -z "${ASC_KEY_ID:-}${ASC_ISSUER_ID:-}${ASC_KEY_PATH:-}" ] && [ -f "$ASC_CONFIG" ]; then
+  eval "$(python3 - "$ASC_CONFIG" <<'PY'
+import json, os, shlex, sys
+d = json.load(open(sys.argv[1]))
+for name, key in (("ASC_KEY_ID", "key_id"), ("ASC_ISSUER_ID", "issuer_id"), ("ASC_KEY_PATH", "private_key_file")):
+    print("export %s=%s" % (name, shlex.quote(os.path.expanduser(str(d.get(key, ""))))))
+PY
+)"
+fi
 [[ "${ASC_KEY_ID:-}" =~ ^[A-Z0-9]{10}$ ]] || fail "Set ASC_KEY_ID to the 10-character App Store Connect key ID"
 [[ "${ASC_ISSUER_ID:-}" =~ ^[0-9a-fA-F-]{36}$ ]] || fail "Set ASC_ISSUER_ID to the App Store Connect issuer ID"
 if [ -z "${ASC_KEY_PATH:-}" ] || [ ! -f "${ASC_KEY_PATH:-}" ]; then
@@ -92,6 +113,19 @@ else
   mode="$(stat -f %Lp "$KEY_REAL")"
   [ $(( 8#$mode & 077 )) -eq 0 ] || fail "Key file is readable by others (mode $mode); run chmod 600 on it"
 fi
+
+case "$SIGN_WITH" in
+  xcode)
+    defaults read com.apple.dt.Xcode DVTDeveloperAccountManagerAppleIDLists 2>/dev/null | grep -q identifier \
+      || fail "Sign in to Xcode (Settings > Accounts) with an Admin or Account Holder Apple ID, or pass --sign-with key" ;;
+  key) ;;
+  *) fail "--sign-with takes xcode or key" ;;
+esac
+if [ -z "$BUILD" ] && [ -n "${KEY_REAL:-}" ] && [ -n "${ASC_ISSUER_ID:-}" ]; then
+  BUILD="$(ASC_KEY_PATH="$KEY_REAL" ruby "$IOS/scripts/asc-api.rb" next-build 2>/dev/null)" \
+    || { BUILD=""; fail "Could not read existing builds from App Store Connect; pass --build N"; }
+fi
+[ -n "$BUILD" ] || fail "Pass --build N (a build number Apple has not seen for this app)"
 
 [ "$SUBMIT" -eq 1 ] && [ -n "$BETA" ] && fail "Use --submit or --beta, not both: a build goes to App Review or to beta review"
 if [ -n "$BETA" ]; then
@@ -134,6 +168,8 @@ AUTH=(-allowProvisioningUpdates
       -authenticationKeyPath "$KEY_REAL"
       -authenticationKeyID "$ASC_KEY_ID"
       -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+# Distribution signing: the Xcode account by default, the API key on request.
+if [ "$SIGN_WITH" = key ]; then EXPORT_AUTH=("${AUTH[@]}"); else EXPORT_AUTH=(-allowProvisioningUpdates); fi
 
 step "Building and checking (platforms/ios/scripts/build.sh)"
 "$IOS/scripts/build.sh"
@@ -165,7 +201,7 @@ cat > "$OUT/ExportOptions.plist" <<PLIST
 </plist>
 PLIST
 xcodebuild -exportArchive -archivePath "$OUT/RIMES.xcarchive" \
-  -exportOptionsPlist "$OUT/ExportOptions.plist" -exportPath "$OUT/export" "${AUTH[@]}"
+  -exportOptionsPlist "$OUT/ExportOptions.plist" -exportPath "$OUT/export" "${EXPORT_AUTH[@]}"
 IPA="$OUT/export/RIMES.ipa"
 [ -f "$IPA" ] || { echo "Export did not produce $IPA" >&2; exit 1; }
 
@@ -180,6 +216,14 @@ xcrun altool --validate-app "$IPA" "${ALTOOL_AUTH[@]}"
 step "Uploading the verified IPA and waiting for Apple processing"
 xcrun altool --upload-package "$IPA" "${ALTOOL_AUTH[@]}" --wait | tee "$OUT/upload.log"
 
+TESTFLIGHT="not requested"
+if [ "$INTERNAL" -eq 1 ]; then
+  step "Adding $VERSION ($BUILD) to the internal TestFlight groups"
+  ASC_KEY_PATH="$KEY_REAL" ruby "$IOS/scripts/asc-api.rb" internal "$VERSION" "$BUILD" > "$OUT/internal.json"
+  cat "$OUT/internal.json"
+  TESTFLIGHT="internal groups: see internal.json"
+fi
+
 write_receipt() {
   python3 - "$OUT/receipt.json" "$@" <<'PY'
 import json, sys
@@ -191,7 +235,7 @@ PY
 write_receipt version "$VERSION" build "$BUILD" commit "$COMMIT" \
   bundleID "$BUNDLE" appAppleID "$APP_APPLE_ID" ipaSHA256 "$IPA_SHA" \
   upload "Succeeded" submission "$([ "$SUBMIT" -eq 1 ] && echo pending || echo "not requested")" \
-  testflight "$([ -n "$BETA" ] && echo "external: pending" || echo "internal only")"
+  testflight "$([ -n "$BETA" ] && echo "external: pending" || echo "$TESTFLIGHT")"
 
 if [ "$SUBMIT" -eq 1 ]; then
   step "Submitting $VERSION ($BUILD) for App Review"
