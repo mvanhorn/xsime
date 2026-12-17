@@ -70,4 +70,22 @@ class ReleaseConfigTest < Minitest::Test
       assert_raises(RuntimeError) { RimesRelease.review_notes(root) }
     end
   end
+
+  def test_testflight_notes_and_groups_are_checked_before_upload
+    Dir.mktmpdir do |root|
+      dir = File.join(root, 'AppStore/testflight')
+      FileUtils.mkdir_p(dir)
+      path = File.join(dir, 'what-to-test.json')
+      assert_raises(Errno::ENOENT) { RimesRelease.beta_notes(root) }
+      notes = {'en-US'=>'Try the account','zh-Hans'=>'试账号','zh-Hant'=>'試帳號'}
+      File.write(path, JSON.generate(notes.merge('fr-FR'=>'extra')))
+      assert_equal notes, RimesRelease.beta_notes(root)
+      File.write(path, JSON.generate(notes.merge('zh-Hant'=>' ')))
+      assert_raises(RuntimeError) { RimesRelease.beta_notes(root) }
+    end
+    # The repository's own notes are valid.
+    assert_equal %w[en-US zh-Hans zh-Hant], RimesRelease.beta_notes(File.expand_path('../..', __dir__)).keys.sort
+    assert_equal ['External testers', '朋友'], RimesRelease.beta_groups(' External testers ,朋友,External testers')
+    ['', ' , ', "bad\nname", 'x' * 101].each { |value| assert_raises(RuntimeError) { RimesRelease.beta_groups(value) } }
+  end
 end

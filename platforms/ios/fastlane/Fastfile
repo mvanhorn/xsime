@@ -89,6 +89,30 @@ platform :ios do
     end
   end
 
+  desc 'Send a build that scripts/upload-app-store.sh already uploaded to external TestFlight groups and submit it for beta review'
+  lane :beta_local_upload do
+    version = ENV.fetch('RIMES_IOS_VERSION')
+    RimesRelease.require_ios_target(version, ROOT)
+    build = ENV.fetch('RIMES_IOS_BUILD')
+    groups = RimesRelease.beta_groups(ENV.fetch('RIMES_IOS_BETA_GROUPS'))
+    notes = RimesRelease.beta_notes(ROOT)
+    api = app_store_connect_api_key(key_id: ENV.fetch('ASC_KEY_ID'), issuer_id: ENV.fetch('ASC_ISSUER_ID'), key_filepath: ENV.fetch('ASC_KEY_PATH'), in_house: false)
+    app = Spaceship::ConnectAPI::App.find(BUNDLE)
+    UI.user_error!('Unexpected App Store app') unless app && app.id == APP_ID
+    # Fastlane skips a group name it cannot find; a typo must stop here instead.
+    known = app.get_beta_groups.reject(&:is_internal_group).map(&:name)
+    missing = groups - known
+    UI.user_error!("No external TestFlight group named #{missing.join(', ')}; create it in App Store Connect first") unless missing.empty?
+    upload_to_testflight(api_key: api, app_identifier: BUNDLE, distribute_only: true, app_version: version, build_number: build,
+                         groups: groups, distribute_external: true, notify_external_testers: true, submit_beta_review: true,
+                         reject_build_waiting_for_review: false, expire_previous_builds: false, uses_non_exempt_encryption: false,
+                         localized_build_info: notes.transform_values { |text| { whats_new: text } })
+    receipt = { version: version, build: build, commit: ENV['RIMES_IOS_COMMIT'], groups: groups, beta_review: 'submitted' }
+    path = ENV.fetch('RIMES_IOS_BETA_RECEIPT')
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, JSON.pretty_generate(receipt))
+  end
+
   desc 'Submit a build that scripts/upload-app-store.sh already uploaded and Apple processed'
   lane :submit_local_upload do
     version = ENV.fetch('RIMES_IOS_VERSION')
