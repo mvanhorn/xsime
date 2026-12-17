@@ -87,26 +87,27 @@ func runBuiltInAIProviderSmokeTest() -> Bool {
         let own = try catalog.upsert(
             AIProviderProfile(displayName: "Mine", baseURL: "https://api.example.com/v1", requiresAPIKey: true),
             secretUpdate: .set("synthetic-own-key"))
-        let offer = ServiceAIOffer(baseURL: "https://svc.test/api/ai/v1", models: ["deepseek-flash", "qwen"])
+        let offer = ServiceAIOffer(baseURL: "https://svc.test/api/ai/v1")
 
         // The catalog entry follows the service.
         guard try !MacBuiltInAI.sync(offer: nil, catalogStore: catalog),
               try MacBuiltInAI.sync(offer: offer, catalogStore: catalog),
               let first = try catalog.load().profile(id: BuiltInAI.providerID),
               first.displayName == "犀术AI", first.baseURL == offer.baseURL, !first.requiresAPIKey,
-              first.routes.map(\.modelID) == ["deepseek-flash", "qwen"],
+              first.routes.map(\.id) == [MacBuiltInAI.routeID], first.routes.map(\.modelID) == [BuiltInAI.model],
+              first.routes.map(\.displayName) == ["犀术AI"],
               try !catalog.secretStore.hasStoredAPIKey(for: first.id) else { return fail("profile was not added as offered") }
         guard try !MacBuiltInAI.sync(offer: offer, catalogStore: catalog),
               try catalog.load().profile(id: BuiltInAI.providerID)?.revision == first.revision
         else { return fail("an unchanged offer rewrote the profile") }
 
-        // A changed model list updates it; a model that stays keeps its route, so a selection survives.
-        guard try MacBuiltInAI.sync(offer: .init(baseURL: offer.baseURL, models: ["qwen", "new"]), catalogStore: catalog),
+        // A new address updates it and keeps the route, so a selection survives.
+        guard try MacBuiltInAI.sync(offer: .init(baseURL: "https://svc2.test/api/ai/v1"), catalogStore: catalog),
               let second = try catalog.load().profile(id: BuiltInAI.providerID),
-              second.revision > first.revision, second.routes.map(\.modelID) == ["qwen", "new"],
-              second.route(id: MacBuiltInAI.routeID(for: "qwen"))?.modelID == "qwen",
-              second.route(id: MacBuiltInAI.routeID(for: "deepseek-flash")) == nil
+              second.revision > first.revision, second.baseURL == "https://svc2.test/api/ai/v1",
+              second.routes.map(\.id) == [MacBuiltInAI.routeID]
         else { return fail("a changed offer was not applied") }
+        guard try MacBuiltInAI.sync(offer: offer, catalogStore: catalog) else { return fail("the address was not restored") }
 
         // Requests: the access token goes where a key would.
         let secrets = BuiltInAISmokeSecrets(), service = BuiltInAISmokeService()
@@ -120,7 +121,7 @@ func runBuiltInAIProviderSmokeTest() -> Bool {
                 return configuration
             },
             builtInAccount: { account })
-        let route = try catalog.routeReference(profileID: BuiltInAI.providerID, routeID: MacBuiltInAI.routeID(for: "qwen"))
+        let route = try catalog.routeReference(profileID: BuiltInAI.providerID, routeID: MacBuiltInAI.routeID)
 
         func generate(cancelAtOnce: Bool = false) -> Result<[AITextProviderBlock], AITextProviderError>? {
             var result: Result<[AITextProviderBlock], AITextProviderError>?
@@ -143,7 +144,7 @@ func runBuiltInAIProviderSmokeTest() -> Bool {
         guard case .success(let blocks)? = generate(), blocks.first?.text == "你好。",
               let sent = BuiltInAISmokeGateway.requests.last, BuiltInAISmokeGateway.requests.count == 1,
               sent.url == "https://svc.test/api/ai/v1/chat/completions", sent.authorization == "Bearer xa_live",
-              sent.model == "qwen", service.refreshCalls == 0 else { return fail("a signed-in request did not carry the access token") }
+              sent.model == BuiltInAI.model, service.refreshCalls == 0 else { return fail("a signed-in request did not carry the access token") }
 
         // An expiring token is refreshed first.
         try secrets.signIn(access: "xa_stale", expiresIn: 5)
@@ -240,8 +241,9 @@ func runBuiltInAIEndToEnd() -> Bool {
             catalogStore: catalog, builtInAccount: { account })
 
         var ok = true
-        for model in offer.models {
-            let route = try catalog.routeReference(profileID: BuiltInAI.providerID, routeID: MacBuiltInAI.routeID(for: model))
+        let requests = 1
+        for _ in 0..<requests {
+            let route = try catalog.routeReference(profileID: BuiltInAI.providerID, routeID: MacBuiltInAI.routeID)
             var result: Result<[AITextProviderBlock], AITextProviderError>?
             let started = Date()
             _ = provider.generate(
@@ -251,20 +253,20 @@ func runBuiltInAIEndToEnd() -> Bool {
             let seconds = String(format: "%.1f", Date().timeIntervalSince(started))
             switch result {
             case .success(let blocks)?:
-                print("E2E-MAC \(model): ok, \(blocks.count) block(s), \(blocks.map(\.text.count).reduce(0, +)) chars, \(seconds)s")
+                print("E2E-MAC: ok, \(blocks.count) block(s), \(blocks.map(\.text.count).reduce(0, +)) chars, \(seconds)s")
             case .failure(let error)?:
                 ok = false
-                print("E2E-MAC \(model): failed after \(seconds)s: \(error) \(error.userFacingMessage)")
+                print("E2E-MAC: failed after \(seconds)s: \(error) \(error.userFacingMessage)")
             case nil:
                 ok = false
-                print("E2E-MAC \(model): no result after \(seconds)s")
+                print("E2E-MAC: no result after \(seconds)s")
             }
         }
         let after = try wait { try await account.aiStatus() }
         let used = allowance.remaining - (after.allowance?.remaining ?? allowance.remaining)
-        print("E2E-MAC allowance: \(used) of \(allowance.limit) used by \(offer.models.count) request(s)")
+        print("E2E-MAC allowance: \(used) of \(allowance.limit) used by \(requests) request(s)")
         try wait { await account.signOut() }
-        return ok && used == offer.models.count
+        return ok && used == requests
     } catch {
         print("E2E-MAC failed: \(error)")
         return false

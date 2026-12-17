@@ -100,13 +100,8 @@ struct ServiceAccountView: View {
                     .accessibilityIdentifier("service.manage")
             }
         }
-        if let ai = model.ai, let provider = settings.value.providers.first(where: { $0.id == BuiltInAI.providerID }) {
+        if model.ai != nil, let provider = settings.value.providers.first(where: { $0.id == BuiltInAI.providerID }) {
             Section {
-                Picker(L("模型", "Model"), selection: Binding(get: { provider.model }, set: { choice in
-                    updateSettings { value in
-                        if let index = value.providers.firstIndex(where: { $0.id == BuiltInAI.providerID }) { value.providers[index].model = choice }
-                    }
-                })) { ForEach(ai.models, id: \.self) { Text($0).tag($0) } }
                 if let allowance = model.aiAllowance { LabeledContent(L("今天的次数", "Today"), value: L("还剩 \(allowance.remaining) 次，共 \(allowance.limit) 次", "\(allowance.remaining) of \(allowance.limit) left")) }
                 Toggle(L("用作键盘的 AI 服务", "Use as the keyboard's AI service"), isOn: Binding(
                     get: { settings.value.selectedProvider == BuiltInAI.providerID },

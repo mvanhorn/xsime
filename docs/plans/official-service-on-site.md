@@ -44,7 +44,9 @@ App 内可以注销（App Store 要求）。已登录时设置页最下面有"�
 
 ## 犀术AI
 
-- 登录后，客户端带令牌读 `GET /api/ai/session`，得到可用模型、默认模型和今天的次数（`limit`、`remaining`）。
+- 登录后，客户端带令牌读 `GET /api/ai/session`，得到今天的次数（`limit`、`remaining`）；`models` 只用来判断站点有没有模型。
+- **客户端不显示、不保存、不让用户选具体模型。** 界面上只有"犀术AI"。请求里的模型名固定为 `xsime-ai`，
+  不在站点模型列表里，站点就用自己设置的默认模型回答。换模型只改站点设置，客户端不用发版。
   站点没开 AI（403）就没有这个 Provider。
 - Provider 的基地址是 `https://xsime.com/api/ai/v1`，请求发到 `…/chat/completions`，鉴权用访问令牌，没有 API key。
   请求体和流式应答是 OpenAI 兼容的，客户端原有的请求路径不用改。

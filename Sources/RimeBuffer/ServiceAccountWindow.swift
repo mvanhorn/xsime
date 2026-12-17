@@ -83,21 +83,18 @@ struct ServiceAccountView: View {
                 Button("在浏览器里管理账号（改密码）") { NSWorkspace.shared.open(page) }
             }
         }
-        if let ai = model.ai {
+        if model.ai != nil {
             Section {
-                ForEach(ai.models, id: \.self) { name in
-                    let route = MacBuiltInAI.routeID(for: name)
-                    HStack {
-                        Text(name)
-                        Spacer()
-                        if aiRoute == route {
-                            Text("正在使用").foregroundStyle(.secondary)
-                        } else {
-                            Button("用作文本 AI") {
-                                AITextConnectorSelectionStore.shared.selectProviderRoute(
-                                    profileID: BuiltInAI.providerID, routeID: route)
-                                readAIRoute()
-                            }
+                HStack {
+                    Text("文本 AI")
+                    Spacer()
+                    if aiRoute == MacBuiltInAI.routeID {
+                        Text("正在使用").foregroundStyle(.secondary)
+                    } else {
+                        Button("用作文本 AI") {
+                            AITextConnectorSelectionStore.shared.selectProviderRoute(
+                                profileID: BuiltInAI.providerID, routeID: MacBuiltInAI.routeID)
+                            readAIRoute()
                         }
                     }
                 }

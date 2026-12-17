@@ -1,10 +1,10 @@
 import Foundation
 
-/// What a service's built-in AI offers: an OpenAI-compatible base URL and its models.
+/// A service's built-in AI: the base URL its requests go to. Which model answers is the
+/// service's choice; the client neither knows nor shows it.
 public struct ServiceAIOffer: Equatable, Sendable {
     public var baseURL: String
-    public var models: [String]
-    public init(baseURL: String, models: [String]) { self.baseURL = baseURL; self.models = models }
+    public init(baseURL: String) { self.baseURL = baseURL }
 }
 
 /// Requests the account may make today, and how many are left. The day is the service's.
@@ -18,12 +18,13 @@ public struct ServiceAIAllowance: Equatable, Sendable {
 /// providers. It has no API key: requests carry the account's access token instead.
 public enum BuiltInAI {
     public static let providerID = UUID(uuidString: "58494D45-0A1A-4B1D-8E00-000000000001")!
+    /// The model name every request carries. The service answers it with the model it has
+    /// chosen for its site, so the real model is never stored, shown or picked on the device.
+    public static let model = "xsime-ai"
 
-    /// The provider entry for an offer. `current` is the existing entry, whose model is kept
-    /// while the service still offers it.
-    public static func provider(for offer: ServiceAIOffer, current: ProviderConfiguration?, name: String) -> ProviderConfiguration {
-        let model = current.map(\.model).flatMap { offer.models.contains($0) ? $0 : nil } ?? offer.models[0]
-        return ProviderConfiguration(id: providerID, name: name, baseURL: offer.baseURL, model: model)
+    /// The provider entry for an offer.
+    public static func provider(for offer: ServiceAIOffer, name: String) -> ProviderConfiguration {
+        ProviderConfiguration(id: providerID, name: name, baseURL: offer.baseURL, model: model)
     }
 
     /// Brings a provider list in line with what the service offers now. Returns true when the
@@ -40,7 +41,7 @@ public enum BuiltInAI {
             if selected == providerID { selected = providers.first?.id }
             return true
         }
-        let next = provider(for: offer, current: old, name: name)
+        let next = provider(for: offer, name: name)
         if next == old { return false }
         if let index, let old {
             providers[index] = next
