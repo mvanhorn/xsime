@@ -48,8 +48,6 @@ public struct ServiceAISession: Equatable, Sendable {
     public var signedIn: Bool
     public var limit: Int
     public var remaining: Int
-    public var models: [String]
-    public var defaultModel: String?
 }
 
 public protocol ServiceTransport: Sendable {
@@ -230,12 +228,12 @@ public struct ServiceClient: Sendable {
 
     // MARK: AI
 
-    /// Today's allowance and the models on offer for the signed-in account.
+    /// Today's allowance for the signed-in account. A site whose AI is switched off answers 403.
+    /// Whatever else the answer lists (older sites list their models) is not read.
     public func aiSession(token: String) async throws -> ServiceAISession {
         let json = try await request("GET", "api/ai/session", token: token)
         guard let signedIn = json["signedIn"] as? Bool, let limit = json["limit"] as? Int, let remaining = json["remaining"] as? Int
         else { throw ServiceError.badResponse }
-        return ServiceAISession(signedIn: signedIn, limit: limit, remaining: remaining,
-                                models: json["models"] as? [String] ?? [], defaultModel: json["defaultModel"] as? String)
+        return ServiceAISession(signedIn: signedIn, limit: limit, remaining: remaining)
     }
 }

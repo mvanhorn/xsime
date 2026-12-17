@@ -223,10 +223,8 @@ public actor ServiceAccount {
         do {
             return try await authorized { client, token in
                 let session = try await client.aiSession(token: token)
-                guard session.signedIn, !session.models.isEmpty else { return ServiceAIStatus(offer: nil, allowance: nil) }
-                // The default model leads, so a first use picks it.
-                let models = session.defaultModel.map { first in [first] + session.models.filter { $0 != first } } ?? session.models
-                return ServiceAIStatus(offer: ServiceAIOffer(baseURL: client.aiBaseURL, models: models),
+                guard session.signedIn else { return ServiceAIStatus(offer: nil, allowance: nil) }
+                return ServiceAIStatus(offer: ServiceAIOffer(baseURL: client.aiBaseURL),
                                        allowance: ServiceAIAllowance(limit: session.limit, remaining: session.remaining))
             }
         } catch let error as ServiceError where error.status == 403 || error.status == 404 {

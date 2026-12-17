@@ -23,7 +23,6 @@ private final class Clock: @unchecked Sendable {
 private final class FakeSite: ServiceTransport, @unchecked Sendable {
     private let lock = NSLock()
     var models = ["fast", "deep"]
-    var defaultModel: String? = "deep"
     var aiOff = false
     /// Answers every call with this status, as a service in trouble would.
     var failing: Int?
@@ -124,8 +123,8 @@ private final class FakeSite: ServiceTransport, @unchecked Sendable {
         case ("GET", "/api/ai/session"):
             if aiOff { return failure(request, 403, "service_unavailable") }
             guard live, bearer == "rssd_at_\(generation)" else { return failure(request, 401, "account_token_invalid") }
-            var json: [String: Any] = ["signedIn": true, "day": "2026-12-15", "limit": 300, "remaining": 298, "models": models, "ownKey": false]
-            if let defaultModel { json["defaultModel"] = defaultModel }
+            var json: [String: Any] = ["signedIn": true, "day": "2026-12-15", "limit": 300, "remaining": 298, "ownKey": false]
+            if !models.isEmpty { json["models"] = models; json["defaultModel"] = models[0] }
             return reply(request, 200, json)
         default:
             return failure(request, 404, "not_found")
@@ -352,17 +351,16 @@ final class ServiceAccountTests: XCTestCase {
         let site = FakeSite(), account = make(site)
         try await signIn(account, site)
         var status = try await account.aiStatus()
-        XCTAssertEqual(status.offer, ServiceAIOffer(baseURL: "https://svc.test/api/ai/v1", models: ["deep", "fast"]), "the default model leads")
+        // The site's model names are not kept: the offer is only where to send requests.
+        XCTAssertEqual(status.offer, ServiceAIOffer(baseURL: "https://svc.test/api/ai/v1"))
         XCTAssertEqual(status.allowance, ServiceAIAllowance(limit: 300, remaining: 298))
+        XCTAssertFalse(String(describing: status).contains("deep"))
 
-        site.defaultModel = nil
-        status = try await account.aiStatus()
-        XCTAssertEqual(status.offer?.models, ["fast", "deep"])
-
-        // No models, or the AI switched off for the site: no offer, and the session stays.
+        // A site that no longer lists its models still offers its AI; switched off, it does not,
+        // and the session stays.
         site.models = []
         status = try await account.aiStatus()
-        XCTAssertEqual(status, ServiceAIStatus(offer: nil, allowance: nil))
+        XCTAssertNotNil(status.offer)
         site.aiOff = true
         status = try await account.aiStatus()
         XCTAssertNil(status.offer)
@@ -373,28 +371,27 @@ final class ServiceAccountTests: XCTestCase {
     func testBuiltInProviderFollowsTheService() throws {
         let own = ProviderConfiguration(name: "Mine", baseURL: "https://api.example.com/v1", model: "m")
         var providers = [ProviderConfiguration](), selected: UUID?, consents = [String]()
-        let offer = ServiceAIOffer(baseURL: "https://svc.test/api/ai/v1", models: ["fast", "smart"])
+        let offer = ServiceAIOffer(baseURL: "https://svc.test/api/ai/v1")
 
-        // First appearance: added, and selected only because nothing else was.
+        // First appearance: added, and selected only because nothing else was. Its model is
+        // the fixed name the service maps to its own choice.
         XCTAssertTrue(BuiltInAI.sync(offer: offer, name: "Built-in", providers: &providers, selected: &selected, consents: &consents))
         XCTAssertEqual(providers.map(\.id), [BuiltInAI.providerID])
-        XCTAssertEqual(providers[0].model, "fast")
+        XCTAssertEqual(providers[0].model, BuiltInAI.model)
         XCTAssertEqual(selected, BuiltInAI.providerID)
         XCTAssertEqual(providers[0].consentIdentity, "https://svc.test/api/ai/v1/chat/completions")
         XCTAssertFalse(BuiltInAI.sync(offer: offer, name: "Built-in", providers: &providers, selected: &selected, consents: &consents))
 
-        // The user's model choice survives while the service still offers it.
-        providers[0].model = "smart"
+        // An entry saved by an older build with a real model name is rewritten, keeping consent.
+        providers[0].model = "some-real-model"
         consents = [providers[0].consentIdentity, own.consentIdentity]
-        XCTAssertFalse(BuiltInAI.sync(offer: offer, name: "Built-in", providers: &providers, selected: &selected, consents: &consents))
-        XCTAssertTrue(BuiltInAI.sync(offer: .init(baseURL: offer.baseURL, models: ["fast"]), name: "Built-in",
-                                     providers: &providers, selected: &selected, consents: &consents))
-        XCTAssertEqual(providers[0].model, "fast")
+        XCTAssertTrue(BuiltInAI.sync(offer: offer, name: "Built-in", providers: &providers, selected: &selected, consents: &consents))
+        XCTAssertEqual(providers[0].model, BuiltInAI.model)
         XCTAssertEqual(consents.count, 2, "same address keeps its consent")
 
         // A different address needs consent again; the user's own provider is untouched.
         providers.insert(own, at: 0)
-        XCTAssertTrue(BuiltInAI.sync(offer: .init(baseURL: "https://other.test/api/ai/v1", models: ["fast"]), name: "Built-in",
+        XCTAssertTrue(BuiltInAI.sync(offer: .init(baseURL: "https://other.test/api/ai/v1"), name: "Built-in",
                                      providers: &providers, selected: &selected, consents: &consents))
         XCTAssertEqual(consents, [own.consentIdentity])
 
@@ -517,7 +514,7 @@ final class ServiceAccountTests: XCTestCase {
         XCTAssertEqual(model.phase, .signedIn)
         XCTAssertNil(model.error)
         XCTAssertEqual(model.credentials?.email, "reader@example.test")
-        XCTAssertEqual(model.ai?.models, ["deep", "fast"])
+        XCTAssertEqual(model.ai, ServiceAIOffer(baseURL: "https://svc.test/api/ai/v1"))
         XCTAssertEqual(model.aiAllowance?.remaining, 298)
 
         // A second model (the app opened again) finds the session.
@@ -595,7 +592,6 @@ final class ServiceAccountTests: XCTestCase {
 
         var status = try await account.aiStatus()
         XCTAssertEqual(status.offer?.baseURL, address + "/api/ai/v1")
-        XCTAssertFalse(try XCTUnwrap(status.offer).models.isEmpty)
         XCTAssertEqual(status.allowance?.limit, 30)
 
         clock.advance(3590)

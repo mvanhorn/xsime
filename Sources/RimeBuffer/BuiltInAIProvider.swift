@@ -1,9 +1,8 @@
-import CryptoKit
 import Foundation
 import RimesCore
 
 /// 犀术AI on macOS: the signed-in service's built-in AI, kept in the Provider catalog as one
-/// profile with a route per offered model. It stores no API key; a request takes the
+/// profile with a single route. It stores no API key; a request takes the
 /// account's access token at the moment it starts.
 enum MacBuiltInAI {
     static let displayName = "犀术AI"
@@ -18,25 +17,18 @@ enum MacBuiltInAI {
                               refreshLock: root.appendingPathComponent("service-refresh.lock"))
     }()
 
-    /// A model keeps the same route ID across launches and sign-ins, so a selection made
-    /// once still points at it after the catalog entry is rebuilt.
-    static func routeID(for model: String) -> UUID {
-        var bytes = Array(SHA256.hash(data: Data("xsime-built-in-ai-route\u{0}\(model)".utf8)).prefix(16))
-        bytes[6] = (bytes[6] & 0x0F) | 0x50 // a name-based UUID
-        bytes[8] = (bytes[8] & 0x3F) | 0x80
-        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
-    }
+    /// The one route of the 犀术AI profile. Its ID never changes, so a selection made once
+    /// still points at it after the catalog entry is rebuilt.
+    static let routeID = UUID(uuidString: "58494D45-0A1A-4B1D-8E00-000000000002")!
 
+    /// The profile shows only the name 犀术AI: which model answers is the service's choice.
     static func profile(for offer: ServiceAIOffer) -> AIProviderProfile {
         AIProviderProfile(
             id: BuiltInAI.providerID,
             displayName: displayName,
             baseURL: offer.baseURL,
-            routes: offer.models.map { model in
-                AIModelRoute(id: routeID(for: model), displayName: model, modelID: model,
-                             adapter: .openAIChatCompletions, capabilities: [.textGeneration, .streamingText])
-            },
+            routes: [AIModelRoute(id: routeID, displayName: displayName, modelID: BuiltInAI.model,
+                                  adapter: .openAIChatCompletions, capabilities: [.textGeneration, .streamingText])],
             requiresAPIKey: false
         )
     }

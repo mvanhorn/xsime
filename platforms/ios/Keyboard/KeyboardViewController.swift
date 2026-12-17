@@ -2609,7 +2609,7 @@ final class KeyboardViewController: UIInputViewController {
                 if value.cardIDs.contains(card) { value.cardIDs.removeAll { $0 == card } } else { value.cardIDs.append(card) }
             }))
         default:
-            sections.append(PanelSection(title: L("AI 服务", "AI service"), note: config.provider.map { "\($0.name) · \($0.model)" } ?? L("未配置。请在 \(ProductBrand.name) App 的“AI 服务”中添加。", "Not set up. Add one under AI services in the \(ProductBrand.name) app."), items: []) { _ in })
+            sections.append(PanelSection(title: L("AI 服务", "AI service"), note: config.provider.map { $0.id == BuiltInAI.providerID ? $0.name : "\($0.name) · \($0.model)" } ?? L("未配置。请在 \(ProductBrand.name) App 的“AI 服务”中添加。", "Not set up. Add one under AI services in the \(ProductBrand.name) app."), items: []) { _ in })
         }
         if selectedPlugin?.isAI == true {
             sections.append(PanelSection(title: L("思考深度", "Thinking depth"),
