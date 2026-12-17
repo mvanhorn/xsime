@@ -6,6 +6,12 @@ module RimesRelease
     raise 'Expected release tag ios-vMAJOR.MINOR.PATCH' unless match
     match.captures.join('.')
   end
+  # ios-vX.Y.Z-beta.N: a TestFlight-only build of X.Y.Z; never reaches App Review.
+  def self.beta_version(tag)
+    match = /\Aios-v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-beta\.([1-9]\d{0,2})\z/.match(tag.to_s)
+    raise 'Expected TestFlight tag ios-vMAJOR.MINOR.PATCH-beta.N' unless match
+    match[1]
+  end
   def self.require_target(version, path)
     target = File.read(path).strip
     raise 'Release tag must match the numeric VERSION product target' unless /\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z/.match?(target) && target == version

@@ -88,4 +88,13 @@ class ReleaseConfigTest < Minitest::Test
     assert_equal ['External testers', '朋友'], RimesRelease.beta_groups(' External testers ,朋友,External testers')
     ['', ' , ', "bad\nname", 'x' * 101].each { |value| assert_raises(RuntimeError) { RimesRelease.beta_groups(value) } }
   end
+
+  def test_testflight_tags_never_parse_as_store_releases
+    assert_equal '1.2.2', RimesRelease.beta_version('ios-v1.2.2-beta.1')
+    assert_equal '10.0.3', RimesRelease.beta_version('ios-v10.0.3-beta.12')
+    ['ios-v1.2.2', 'ios-v1.2.2-beta.0', 'ios-v1.2.2-beta.', 'ios-v1.2-beta.1', 'v1.2.2-beta.1', 'ios-v1.2.2-rc.1'].each do |tag|
+      assert_raises(RuntimeError) { RimesRelease.beta_version(tag) }
+    end
+    assert_raises(RuntimeError) { RimesRelease.version('ios-v1.2.2-beta.1') }
+  end
 end

@@ -28,6 +28,8 @@ python3 platforms/ios/scripts/verify-release-ipa.py <ipa> <version> <build>
 
 [`ios-release.yml`](../../../.github/workflows/ios-release.yml) 由 `ios-vMAJOR.MINOR.PATCH` 标签触发。标签必须来自 main 历史并匹配 iOS `MARKETING_VERSION`；iOS 版本与根版本保持相同 major/minor，patch 不倒退。三语更新说明必须非空、每项不超过 4000 字符。构建号由 `(GITHUB_RUN_NUMBER + 100).GITHUB_RUN_ATTEMPT.0` 生成。
 
+[`ios-testflight.yml`](../../../.github/workflows/ios-testflight.yml) 由 `ios-vMAJOR.MINOR.PATCH-beta.N` 标签触发，只发 TestFlight、不提交 App Store 审核；`ios-release.yml` 不响应带连字符的标签。它与正式发版共用 CI 分发证书和 profiles（本机 Developer 角色的 key 不能云签名），同样要求标签来自 main 且版本号匹配 `MARKETING_VERSION`。处理完成后构建加入所有内部测试组，附上 [`AppStore/testflight/what-to-test.json`](../../../platforms/ios/AppStore/testflight/what-to-test.json) 的三语测试内容；仓库变量 `IOS_TESTFLIGHT_EXTERNAL_GROUPS`（逗号分隔）非空时，再加入这些外部组并提交 Beta 审核。回执写在运行摘要里。
+
 `ios-app-store` 环境需要以下 Secrets：
 
 | Secret | 用途 |
