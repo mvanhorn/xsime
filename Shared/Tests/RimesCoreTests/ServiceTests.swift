@@ -675,3 +675,13 @@ final class ServiceAccountTests: XCTestCase {
         XCTAssertNil(BuiltInAI.message(status: 400, chinese: true))
     }
 }
+
+final class ServiceFeatureTests: XCTestCase {
+    /// TestFlight installs show the account entry; App Store installs do not.
+    func testOnlyASandboxReceiptMarksATestFlightInstall() {
+        let app = URL(fileURLWithPath: "/private/var/containers/Bundle/Application/X/RIMES.app/StoreKit")
+        XCTAssertTrue(ServiceFeature.isTestFlight(receipt: app.appendingPathComponent("sandboxReceipt")))
+        XCTAssertFalse(ServiceFeature.isTestFlight(receipt: app.appendingPathComponent("receipt")))
+        XCTAssertFalse(ServiceFeature.isTestFlight(receipt: nil))
+    }
+}
