@@ -6,6 +6,8 @@ import RimesCore
 @main
 struct RimesApp: App {
     @StateObject private var model = SettingsModel()
+    /// The watch app may wake this app in the background to borrow 犀术AI (WatchBridge).
+    init() { WatchBridge.shared.start() }
     var body: some Scene { WindowGroup { HomeView().environmentObject(model).tint(.teal).task {
         #if DEBUG
         await DevelopmentSmoke.runIfRequested()
